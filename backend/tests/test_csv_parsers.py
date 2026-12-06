@@ -57,3 +57,21 @@ def test_generic_preset_autodetects_unicredit_columns():
     salary = next(i for i in items if i.amount > 0)
     assert salary.amount == Decimal("1850.00")
     assert salary.booking_date == date(2026, 5, 5)
+
+
+def test_parse_amount_thousands_without_decimals():
+    # A lone separator followed by three digits is a thousands separator.
+    assert parse_amount("1.500") == Decimal("1500")
+    assert parse_amount("-1,500") == Decimal("-1500")
+    assert parse_amount("1.234.567") == Decimal("1234567")
+    # ...but not when it is clearly a decimal.
+    assert parse_amount("0.125") == Decimal("0.125")
+    assert parse_amount("12,30") == Decimal("12.30")
+    assert parse_amount("1234.567") == Decimal("1234.567")
+
+
+def test_generic_preset_does_not_read_value_date_as_currency():
+    # UniCredit exports carry a "Data Valuta" (value date) column next to the booking date.
+    items = parse_with_preset("generic", load("unicredit_generic.csv"))
+    assert items
+    assert all(tx.currency == "EUR" for tx in items)

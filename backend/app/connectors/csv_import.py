@@ -67,12 +67,28 @@ def parse_amount(value: str, decimal_comma: bool | None = None) -> Decimal:
     if decimal_comma is None:
         # "1.234,56" or "12,30" -> comma decimal; "1,234.56" or "12.30" -> dot decimal
         last_comma, last_dot = cleaned.rfind(","), cleaned.rfind(".")
+        if (last_comma == -1) != (last_dot == -1) and _is_thousands_only(cleaned):
+            # A single kind of separator followed by groups of exactly three digits
+            # ("1.500", "-12,300", "1.234.567") is a thousands separator, not a decimal.
+            return Decimal(cleaned.replace(".", "").replace(",", ""))
         decimal_comma = last_comma > last_dot
     if decimal_comma:
         cleaned = cleaned.replace(".", "").replace(",", ".")
     else:
         cleaned = cleaned.replace(",", "")
     return Decimal(cleaned)
+
+
+def _is_thousands_only(cleaned: str) -> bool:
+    sep = "." if "." in cleaned else ","
+    head, *groups = cleaned.lstrip("+-").split(sep)
+    return (
+        bool(groups)
+        and head.isdigit()
+        and head not in {"0", ""}
+        and len(head) <= 3
+        and all(len(g) == 3 and g.isdigit() for g in groups)
+    )
 
 
 _DATE_FORMATS = ["%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y", "%d.%m.%Y", "%d/%m/%y", "%m/%d/%Y"]
@@ -89,11 +105,13 @@ def parse_date(value: str, date_format: str | None = None) -> date:
     raise CsvParseError(f"Unrecognized date: {value!r}")
 
 
-def _find_col(header: list[str], *candidates: str) -> str | None:
+def _find_col(header: list[str], *candidates: str, exact: bool = False) -> str | None:
     lowered = {h.lower(): h for h in header}
     for cand in candidates:
         if cand in lowered:
             return lowered[cand]
+    if exact:
+        return None
     for cand in candidates:
         for low, original in lowered.items():
             if cand in low:
@@ -113,7 +131,8 @@ def suggest_mapping(header: list[str]) -> ColumnMapping | None:
         amount_col=amount_col,
         description_col=desc_col or date_col,
         counterparty_col=_find_col(header, "beneficiario", "counterparty", "name", "nome"),
-        currency_col=_find_col(header, "valuta", "currency"),
+        # Exact match only: Italian bank exports have a "Data Valuta" (value date) column.
+        currency_col=_find_col(header, "valuta", "currency", exact=True),
     )
 
 
@@ -135,7 +154,7 @@ def parse_generic(rows: list[dict[str, str]], mapping: ColumnMapping) -> list[No
             NormalizedTransaction(
                 booking_date=booking,
                 amount=amount,
-                currency=(row.get(mapping.currency_col, "") if mapping.currency_col else "") or "EUR",
+                currency=_currency(row.get(mapping.currency_col, "") if mapping.currency_col else ""),
                 description=row.get(mapping.description_col, ""),
                 counterparty=row.get(mapping.counterparty_col, "") or None
                 if mapping.counterparty_col
@@ -145,13 +164,19 @@ def parse_generic(rows: list[dict[str, str]], mapping: ColumnMapping) -> list[No
     return items
 
 
+def _currency(value: str) -> str:
+    """ISO 4217 code from a cell, falling back to EUR for anything else."""
+    value = (value or "").strip().upper()
+    return value if re.fullmatch(r"[A-Z]{3}", value) else "EUR"
+
+
 def parse_paypal(rows: list[dict[str, str]], header: list[str]) -> list[NormalizedTransaction]:
     """PayPal activity export (Data/Date, Nome/Name, Importo/Amount, Valuta/Currency...)."""
     date_col = _find_col(header, "data", "date")
     amount_col = _find_col(header, "netto", "net", "importo", "amount")
     name_col = _find_col(header, "nome", "name")
     type_col = _find_col(header, "descrizione", "tipo", "type", "description")
-    currency_col = _find_col(header, "valuta", "currency")
+    currency_col = _find_col(header, "valuta", "currency", exact=True)
     tx_id_col = _find_col(header, "codice transazione", "transaction id")
     if not (date_col and amount_col):
         raise CsvParseError("Not a recognizable PayPal export (missing date/amount columns)")
