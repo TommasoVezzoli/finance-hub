@@ -1,0 +1,43 @@
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.db.models import Account, AccountKind, Base
+from app.db.seed import seed_defaults
+
+
+@pytest.fixture()
+def db():
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(engine)
+    TestingSession = sessionmaker(bind=engine, expire_on_commit=False)
+    session = TestingSession()
+    seed_defaults(session)
+    yield session
+    session.close()
+
+
+@pytest.fixture()
+def checking_account(db):
+    account = Account(name="UniCredit Checking", kind=AccountKind.checking, currency="EUR")
+    db.add(account)
+    db.commit()
+    return account
+
+
+@pytest.fixture()
+def client(db):
+    from fastapi.testclient import TestClient
+
+    from app.db.session import get_db
+    from app.main import app
+
+    def _override():
+        yield db
+
+    app.dependency_overrides[get_db] = _override
+    yield TestClient(app)
+    app.dependency_overrides.clear()

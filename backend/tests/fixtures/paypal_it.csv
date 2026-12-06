@@ -1,0 +1,5 @@
+"Data","Nome","Tipo","Stato","Valuta","Netto","Codice transazione"
+"03/05/2026","Spotify AB","Pagamento abbonamento","Completata","EUR","-10,99","TX1001"
+"05/05/2026","Mario Rossi","Pagamento ricevuto","Completata","EUR","25,00","TX1002"
+"07/05/2026","","Conversione di valuta generica","Completata","USD","-12,00","TX1003"
+"09/05/2026","Amazon EU","Pagamento Express Checkout","Completata","EUR","-49,90","TX1004"

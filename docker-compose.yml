@@ -1,0 +1,24 @@
+services:
+  backend:
+    build: ./backend
+    command: >
+      uvicorn app.main:app --host 0.0.0.0 --port 3000
+      --ssl-keyfile data/certs/localhost-key.pem
+      --ssl-certfile data/certs/localhost.pem
+    volumes:
+      - ./backend/data:/app/data
+    env_file:
+      - ./backend/.env
+    environment:
+      - FRONTEND_ORIGIN=http://localhost:8080
+    # https://localhost:3000 must stay reachable from the host browser: it is the
+    # redirect URL registered on the Enable Banking application.
+    ports:
+      - "127.0.0.1:3000:3000"
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      - backend
+    ports:
+      - "127.0.0.1:8080:80"
