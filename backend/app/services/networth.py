@@ -27,22 +27,26 @@ def investment_value(account: Account) -> Decimal:
     return Decimal(account.current_balance or 0) + positions_value(account)
 
 
-def account_value(account: Account) -> Decimal:
+def account_value(account: Account, on: date | None = None) -> Decimal:
     if account.kind == AccountKind.investment:
         return investment_value(account)
-    return Decimal(account.current_balance or 0)
+    scheduled = account.scheduled_value(on or date.today())
+    return scheduled if scheduled is not None else Decimal(account.current_balance or 0)
 
 
 def summary(db: Session) -> dict:
     accounts = db.scalars(select(Account).where(Account.is_active.is_(True))).all()
     cash = Decimal("0")
     investments = Decimal("0")
+    belongings = Decimal("0")
     debts = Decimal("0")
     per_account = []
     for acc in accounts:
         value = account_value(acc)
         if acc.kind == AccountKind.liability:
             debts += value
+        elif acc.kind == AccountKind.asset:
+            belongings += value
         elif acc.kind == AccountKind.investment:
             # Broker cash counts as cash; only the positions are "investments".
             cash += Decimal(acc.current_balance or 0)
@@ -60,13 +64,15 @@ def summary(db: Session) -> dict:
                 "last_synced_at": acc.last_synced_at.isoformat() if acc.last_synced_at else None,
             }
         )
-    # Liabilities are stored as positive "amount owed" and tracked separately:
-    # the headline net worth is liquid wealth (cash + investments), debt excluded.
-    net_worth = cash + investments
+    # Liabilities are stored as positive "amount owed". `liquid` is what could be spent
+    # or sold quickly: no belongings, debts not subtracted.
+    liquid = cash + investments
     return {
-        "net_worth": float(net_worth),
+        "net_worth": float(liquid + belongings - debts),
+        "liquid": float(liquid),
         "cash": float(cash),
         "investments": float(investments),
+        "belongings": float(belongings),
         "debts": float(debts),
         "accounts": per_account,
     }
@@ -77,7 +83,7 @@ def take_snapshots(db: Session, on: date | None = None) -> None:
     on = on or date.today()
     accounts = db.scalars(select(Account).where(Account.is_active.is_(True))).all()
     for acc in accounts:
-        value = account_value(acc)
+        value = account_value(acc, on)
         existing = db.scalars(
             select(BalanceSnapshot).where(
                 BalanceSnapshot.account_id == acc.id, BalanceSnapshot.date == on
@@ -92,10 +98,11 @@ def take_snapshots(db: Session, on: date | None = None) -> None:
 
 def history(db: Session, days: int = 365) -> list[dict]:
     """Daily net worth series built from snapshots (carrying forward gaps).
-    Liabilities are excluded, matching the headline net worth in summary()."""
+    Debts are subtracted, matching summary(). Scheduled accounts use their schedule, so
+    a car added today does not look like a sudden gain."""
     since = date.today() - timedelta(days=days)
     rows = db.execute(
-        select(BalanceSnapshot, Account.kind)
+        select(BalanceSnapshot, Account)
         .join(Account, Account.id == BalanceSnapshot.account_id)
         .where(BalanceSnapshot.date >= since)
         .order_by(BalanceSnapshot.date)
@@ -104,18 +111,21 @@ def history(db: Session, days: int = 365) -> list[dict]:
         return []
 
     dates = sorted({snap.date for snap, _ in rows})
-    latest: dict[int, tuple[Decimal, AccountKind]] = {}
-    by_date: dict[date, list] = {}
-    for snap, kind in rows:
-        by_date.setdefault(snap.date, []).append((snap, kind))
+    accounts = {account.id: account for _, account in rows}
+    latest: dict[int, Decimal] = {}
+    by_date: dict[date, list[BalanceSnapshot]] = {}
+    for snap, _ in rows:
+        by_date.setdefault(snap.date, []).append(snap)
 
     series = []
     for d in dates:
-        for snap, kind in by_date.get(d, []):
-            latest[snap.account_id] = (Decimal(snap.balance), kind)
-        net = sum(
-            (bal for bal, kind in latest.values() if kind != AccountKind.liability),
-            Decimal("0"),
-        )
+        for snap in by_date.get(d, []):
+            latest[snap.account_id] = Decimal(snap.balance)
+        net = Decimal("0")
+        for account in accounts.values():
+            value = account.scheduled_value(d)
+            if value is None:
+                value = latest.get(account.id, Decimal("0"))
+            net += -value if account.kind == AccountKind.liability else value
         series.append({"date": d.isoformat(), "net_worth": float(net)})
     return series

@@ -13,6 +13,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -37,6 +38,7 @@ class AccountKind(str, enum.Enum):
     investment = "investment"
     wallet = "wallet"
     liability = "liability"
+    asset = "asset"  # belongings: car, bike, watch, property
 
 
 class TransactionSource(str, enum.Enum):
@@ -82,6 +84,12 @@ class Account(Base):
     current_balance: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0"))
     external_id: Mapped[str | None] = mapped_column(String(255))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Optional schedule for belongings and debts whose value changes by itself.
+    # The rate is the yearly loss of value for an asset, the yearly interest for a debt.
+    start_value: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    start_date: Mapped[date | None] = mapped_column(Date)
+    yearly_rate_pct: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
+    monthly_payment: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
@@ -95,6 +103,31 @@ class Account(Base):
     snapshots: Mapped[list["BalanceSnapshot"]] = relationship(
         cascade="all, delete-orphan"
     )
+
+    def scheduled_value(self, on: date) -> Decimal | None:
+        """Value on a day according to the schedule; None without one or before it starts."""
+        if self.start_date is None or self.start_value is None or on < self.start_date:
+            return None
+        value = Decimal(self.start_value)
+        rate = Decimal(self.yearly_rate_pct or 0) / 100
+        if self.kind == AccountKind.asset:
+            years = Decimal((on - self.start_date).days) / Decimal("365.25")
+            value *= (1 - rate) ** years
+        else:
+            payment = Decimal(self.monthly_payment or 0)
+            months = (on.year - self.start_date.year) * 12 + on.month - self.start_date.month
+            if on.day < self.start_date.day:
+                months -= 1
+            for _ in range(months):
+                value += value * rate / 12 - payment
+                if value <= 0:
+                    return Decimal("0")
+        return value.quantize(Decimal("0.01"))
+
+    @property
+    def value_today(self) -> Decimal:
+        scheduled = self.scheduled_value(date.today())
+        return scheduled if scheduled is not None else Decimal(self.current_balance or 0)
 
 
 class CategoryKind(str, enum.Enum):
@@ -132,6 +165,8 @@ class CategoryRule(Base):
         Enum(RuleMatchType), default=RuleMatchType.contains
     )
     priority: Mapped[int] = mapped_column(default=100)
+    # Only for money going out: on incoming money the counterparty may be you.
+    outgoing_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
     category: Mapped[Category] = relationship(back_populates="rules")
 
@@ -153,6 +188,13 @@ class Transaction(Base):
     external_id: Mapped[str | None] = mapped_column(String(255))
     dedup_hash: Mapped[str] = mapped_column(String(64))
     is_internal_transfer: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Set once you decide yourself, so automatic detection leaves the row alone.
+    transfer_set_by_user: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false()
+    )
+    excluded_from_analytics: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false()
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     account: Mapped[Account] = relationship(back_populates="transactions")

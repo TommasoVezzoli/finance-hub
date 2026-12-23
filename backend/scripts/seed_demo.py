@@ -7,11 +7,12 @@ import random
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
-from app.db.models import Account, AccountKind, Base, Position, TransactionSource
-from app.db.seed import seed_defaults
-from app.db.session import SessionLocal, engine
+from app.db.init import init_db
+from app.db.models import Account, AccountKind, Position, TransactionSource
+from app.db.session import SessionLocal
 from app.services import networth
 from app.services.ingest import NormalizedTransaction, ingest_transactions
+from app.services.vault import unlock_in_terminal
 
 random.seed(42)
 
@@ -56,10 +57,9 @@ def month_transactions(year: int, month: int) -> list[NormalizedTransaction]:
 
 
 def main() -> None:
-    Base.metadata.create_all(engine)
+    unlock_in_terminal()
+    init_db()
     with SessionLocal() as db:
-        seed_defaults(db)
-
         if db.query(Account).count() > 0:
             print("Database is not empty; demo seed skipped.")
             return
@@ -80,12 +80,20 @@ def main() -> None:
             kind=AccountKind.liability,
             current_balance=Decimal("4200.00"),
         )
+        car = Account(
+            name="Auto (demo)",
+            kind=AccountKind.asset,
+            current_balance=Decimal("14500.00"),
+            start_value=Decimal("14500.00"),
+            start_date=date.today() - timedelta(days=700),
+            yearly_rate_pct=Decimal("15"),
+        )
         broker = Account(
             name="Trade Republic (demo)",
             kind=AccountKind.investment,
             current_balance=Decimal("150.00"),
         )
-        db.add_all([checking, hype, paypal, loan, broker])
+        db.add_all([checking, hype, paypal, loan, car, broker])
         db.flush()
 
         today = date.today()
@@ -130,7 +138,7 @@ def main() -> None:
             checking.current_balance += drift
             db.commit()
 
-        print("Demo data created: 5 accounts, ~6 months of transactions, 2 positions.")
+        print("Demo data created: 6 accounts, ~6 months of transactions, 2 positions.")
 
 
 if __name__ == "__main__":

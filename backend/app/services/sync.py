@@ -22,8 +22,9 @@ from app.db.models import (
     TransactionSource,
 )
 from app.services import networth
-from app.services.crypto import decrypt_dict
+from app.services.crypto import decrypt_dict, encrypt_dict
 from app.services.ingest import ingest_transactions
+from app.services.transfers import flag_payments_to_self
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +88,16 @@ def _sync_positions(db: Session, account: Account, normalized: NormalizedAccount
             row.quantity = Decimal("0")  # sold; keep history but zero it out
 
 
+def _holder_names(db: Session) -> set[str]:
+    """Names on your connected bank accounts."""
+    names = set()
+    for connection in db.scalars(select(Connection).where(Connection.encrypted_data.is_not(None))):
+        for account in decrypt_dict(connection.encrypted_data).get("accounts") or []:
+            if account.get("holder"):
+                names.add(account["holder"])
+    return names
+
+
 def sync_connection(db: Session, connection: Connection) -> dict:
     """Sync one connection. Returns a per-account stats dict."""
     try:
@@ -117,6 +128,9 @@ def sync_connection(db: Session, connection: Connection) -> dict:
         db.commit()
         raise
 
+    if result.connection_data is not None:
+        connection.encrypted_data = encrypt_dict(result.connection_data)
+
     stats = {}
     for normalized in result.accounts:
         account = _upsert_account(db, connection, normalized)
@@ -125,6 +139,7 @@ def sync_connection(db: Session, connection: Connection) -> dict:
             db, account, normalized.transactions, TransactionSource.api
         )
         stats[account.name] = {"new_transactions": len(inserted)}
+    flag_payments_to_self(db, _holder_names(db))
 
     connection.status = ConnectionStatus.active
     connection.last_error = None

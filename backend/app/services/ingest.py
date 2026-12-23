@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Account, Transaction, TransactionSource
 from app.services.categorize import categorize_transactions
+from app.services.transfers import detect_internal_transfers
 
 
 @dataclass
@@ -89,29 +90,3 @@ def ingest_transactions(
     detect_internal_transfers(db, inserted)
     db.commit()
     return inserted
-
-
-def detect_internal_transfers(db: Session, new_transactions: list[Transaction]) -> int:
-    """Flag pairs of opposite-amount transactions across own accounts within 3 days."""
-    count = 0
-    for tx in new_transactions:
-        if tx.is_internal_transfer:
-            continue
-        counterpart = db.scalars(
-            select(Transaction)
-            .where(
-                Transaction.account_id != tx.account_id,
-                Transaction.amount == -tx.amount,
-                Transaction.booking_date.between(
-                    date.fromordinal(tx.booking_date.toordinal() - 3),
-                    date.fromordinal(tx.booking_date.toordinal() + 3),
-                ),
-                Transaction.is_internal_transfer.is_(False),
-            )
-            .limit(1)
-        ).first()
-        if counterpart is not None:
-            tx.is_internal_transfer = True
-            counterpart.is_internal_transfer = True
-            count += 2
-    return count

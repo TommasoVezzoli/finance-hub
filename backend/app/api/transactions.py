@@ -18,6 +18,8 @@ from app.db.models import Category, CategoryRule, Transaction, TransactionSource
 from app.db.session import get_db
 from app.services.categorize import apply_rule_retroactively
 from app.services.ingest import NormalizedTransaction, compute_dedup_hash
+from app.services.reports import counts_in_analytics
+from app.services.transfers import set_transfer_by_user
 
 router = APIRouter(prefix="/api", tags=["transactions"])
 
@@ -31,6 +33,7 @@ def list_transactions(
     date_to: date | None = None,
     search: str | None = None,
     include_transfers: bool = True,
+    not_counted: bool = False,
     limit: int = 50,
     offset: int = 0,
     db: Session = Depends(get_db),
@@ -53,6 +56,9 @@ def list_transactions(
         )
     if not include_transfers:
         query = query.where(Transaction.is_internal_transfer.is_(False))
+
+    if not_counted:
+        query = query.where(~counts_in_analytics())
 
     total = db.scalar(select(func.count()).select_from(query.subquery()))
     items = db.scalars(
@@ -97,6 +103,8 @@ def update_transaction(tx_id: int, payload: TransactionUpdate, db: Session = Dep
     if tx is None:
         raise HTTPException(404, "Transaction not found")
     data = payload.model_dump(exclude_unset=True)
+    if "is_internal_transfer" in data:
+        set_transfer_by_user(db, tx, data.pop("is_internal_transfer"))
     for key, value in data.items():
         setattr(tx, key, value)
     db.commit()
@@ -122,6 +130,7 @@ def create_rule(payload: RuleIn, db: Session = Depends(get_db)):
         pattern=payload.pattern,
         match_type=payload.match_type,
         priority=payload.priority,
+        outgoing_only=payload.outgoing_only,
     )
     db.add(rule)
     db.commit()

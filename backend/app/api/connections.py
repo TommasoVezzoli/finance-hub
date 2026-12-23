@@ -152,6 +152,7 @@ def bank_callback(code: str | None = None, state: str | None = None, error: str 
                 "uid": acc.get("uid"),
                 "iban": identification.get("iban"),
                 "name": None,  # display name assigned below
+                "holder": acc.get("name"),
                 "product": acc.get("product"),
                 "currency": acc.get("currency", "EUR"),
                 "cash_account_type": acc.get("cash_account_type"),

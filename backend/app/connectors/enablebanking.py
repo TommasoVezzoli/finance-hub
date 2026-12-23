@@ -11,12 +11,11 @@ import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from pathlib import Path
 
 import httpx
 import jwt
 
-from app.config import settings
+from app.config import BASE_DIR, settings
 from app.connectors.base import (
     Connector,
     ConnectorError,
@@ -27,6 +26,7 @@ from app.connectors.base import (
 )
 from app.db.models import AccountKind
 from app.services.ingest import NormalizedTransaction
+from app.services.vault import vault
 
 logger = logging.getLogger(__name__)
 
@@ -40,10 +40,12 @@ def _signed_jwt() -> str:
             "Enable Banking is not configured: set ENABLE_BANKING_APP_ID and "
             "ENABLE_BANKING_PRIVATE_KEY_PATH in backend/.env"
         )
-    key_path = Path(settings.enable_banking_private_key_path)
-    if not key_path.is_absolute():
-        key_path = Path(__file__).resolve().parents[2] / key_path  # relative to backend/
-    key = key_path.read_text()
+    # Relative paths are relative to backend/. A key file, if there is one, wins over the
+    # sealed copy, so a renewed key can be dropped in.
+    key_path = BASE_DIR / settings.enable_banking_private_key_path
+    key = key_path.read_text() if key_path.exists() else vault.secret("enable_banking_key")
+    if key is None:
+        raise ConnectorError(f"Enable Banking key file not found: {key_path.name}")
     now = int(time.time())
     return jwt.encode(
         {"iss": "enablebanking.com", "aud": "api.enablebanking.com", "iat": now, "exp": now + 3600},
@@ -115,6 +117,7 @@ def _map_cash_kind(eb_account: dict) -> AccountKind:
 class EnableBankingConnector(Connector):
     def __init__(self, connection_data: dict):
         # Stored at consent time: {"session_id": ..., "accounts": [{"uid", "name", "currency", ...}]}
+        self.data = connection_data
         self.session_id = connection_data.get("session_id")
         self.accounts = connection_data.get("accounts", [])
         self.aspsp_name = connection_data.get("aspsp_name") or "Bank"
@@ -124,9 +127,12 @@ class EnableBankingConnector(Connector):
     def fetch(self, since: date | None = None) -> SyncResult:
         since = since or (date.today() - timedelta(days=89))
         results: list[NormalizedAccount] = []
+        learned_holder = False
         with _client() as client:
             for acc in self.accounts:
                 uid = acc["uid"]
+                if "holder" not in acc:  # connected before holder names were stored
+                    learned_holder |= self._add_holder(client, acc)
                 balance, extra_negative = self._fetch_balances(client, uid)
                 transactions = self._fetch_transactions(client, uid, since)
                 results.append(
@@ -152,7 +158,21 @@ class EnableBankingConnector(Connector):
                             balance=abs(owed),
                         )
                     )
-        return SyncResult(accounts=results)
+        return SyncResult(
+            accounts=results, connection_data=self.data if learned_holder else None
+        )
+
+    @staticmethod
+    def _add_holder(client: httpx.Client, acc: dict) -> bool:
+        """Best effort: the name is only used to recognise payments to yourself."""
+        try:
+            resp = client.get(f"/accounts/{acc['uid']}/details")
+            resp.raise_for_status()
+            acc["holder"] = resp.json().get("name")
+            return True
+        except (httpx.HTTPError, ValueError):
+            logger.info("account holder name not available, will retry on the next sync")
+            return False
 
     def _fetch_balances(self, client: httpx.Client, uid: str) -> tuple[Decimal, list[Decimal]]:
         """Primary balance plus any extra negative balances (drawn credit lines)."""
@@ -196,9 +216,10 @@ class EnableBankingConnector(Connector):
                 if tx.get("credit_debit_indicator") == "DBIT":
                     amount = -abs(amount)
                 remittance = " ".join(tx.get("remittance_information") or [])
-                counterparty = (tx.get("creditor") or {}).get("name") or (
-                    tx.get("debtor") or {}
-                ).get("name")
+                creditor = (tx.get("creditor") or {}).get("name")
+                debtor = (tx.get("debtor") or {}).get("name")
+                # The other party receives what goes out and sends what comes in.
+                counterparty = (debtor or creditor) if amount > 0 else (creditor or debtor)
                 # Prefer the date the purchase actually happened over the (often
                 # later) booking/settlement date, so monthly stats land right.
                 booking = tx.get("transaction_date") or tx.get("booking_date") or tx.get("value_date")
@@ -209,7 +230,8 @@ class EnableBankingConnector(Connector):
                         booking_date=date.fromisoformat(booking),
                         amount=amount,
                         currency=tx["transaction_amount"].get("currency", "EUR"),
-                        description=remittance or (counterparty or "Transaction"),
+                        # Part of the dedup hash: changing it would import old rows again.
+                        description=remittance or creditor or debtor or "Transaction",
                         counterparty=counterparty,
                         external_id=tx.get("entry_reference"),
                     )

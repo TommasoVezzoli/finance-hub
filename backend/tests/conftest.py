@@ -5,6 +5,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.db.models import Account, AccountKind, Base
 from app.db.seed import seed_defaults
+from app.services.vault import vault
 
 
 @pytest.fixture()
@@ -28,6 +29,14 @@ def checking_account(db):
     return account
 
 
+@pytest.fixture(autouse=True)
+def isolated_vault(tmp_path, monkeypatch):
+    """Tests never see (or touch) the vault of the installation they run in."""
+    monkeypatch.setattr(vault, "data_dir", tmp_path)
+    monkeypatch.setattr(vault, "_secrets", None)
+    monkeypatch.setattr(vault, "_sessions", {})
+
+
 @pytest.fixture()
 def client(db):
     from fastapi.testclient import TestClient
@@ -39,5 +48,5 @@ def client(db):
         yield db
 
     app.dependency_overrides[get_db] = _override
-    yield TestClient(app)
+    yield TestClient(app, base_url="http://localhost")
     app.dependency_overrides.clear()

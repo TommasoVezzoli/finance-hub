@@ -16,8 +16,8 @@ def test_account_crud_and_dashboard(client):
     assert resp.status_code == 201
 
     summary = client.get("/api/dashboard/summary").json()
-    # Headline net worth is liquid wealth; the loan is reported but not subtracted.
-    assert summary["net_worth"] == 1000.0
+    assert summary["net_worth"] == 600.0
+    assert summary["liquid"] == 1000.0
     assert summary["cash"] == 1000.0
     assert summary["debts"] == 400.0
 

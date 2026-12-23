@@ -1,6 +1,16 @@
-import { useState } from 'react'
+import { useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { del, eur, get, patch, post, type Account, type Connection } from '../api'
+import {
+  del,
+  eur,
+  get,
+  KIND_LABELS,
+  parseAmount,
+  patch,
+  post,
+  type Account,
+  type Connection,
+} from '../api'
 
 export default function Accounts() {
   const queryClient = useQueryClient()
@@ -8,6 +18,10 @@ export default function Accounts() {
     queryClient.invalidateQueries({ queryKey: ['accounts'] })
     queryClient.invalidateQueries({ queryKey: ['connections'] })
     queryClient.invalidateQueries({ queryKey: ['summary'] })
+    queryClient.invalidateQueries({ queryKey: ['networth-history'] })
+    queryClient.invalidateQueries({ queryKey: ['transactions'] })
+    queryClient.invalidateQueries({ queryKey: ['monthly'] })
+    queryClient.invalidateQueries({ queryKey: ['spending'] })
   }
 
   const accounts = useQuery({ queryKey: ['accounts'], queryFn: () => get<Account[]>('/api/accounts') })
@@ -321,6 +335,189 @@ function TRPairingDialog({ onClose }: { onClose: () => void }) {
   )
 }
 
+type EntryType = 'cash' | 'liability' | 'asset' | 'checking' | 'wallet' | 'card' | 'investment'
+
+const ENTRY_TYPES: { value: EntryType; label: string; amount: string; example: string }[] = [
+  { value: 'cash', label: 'Cash', amount: 'Amount (€)', example: 'Cash at home' },
+  { value: 'liability', label: 'Debt', amount: 'Amount owed (€)', example: 'Student loan' },
+  { value: 'asset', label: 'Belonging', amount: 'Value (€)', example: 'Car' },
+  { value: 'checking', label: 'Bank account', amount: 'Balance (€)', example: 'Savings account' },
+  { value: 'wallet', label: 'Online wallet', amount: 'Balance (€)', example: 'PayPal' },
+  { value: 'card', label: 'Card', amount: 'Balance (€)', example: 'Credit card' },
+  { value: 'investment', label: 'Investment', amount: 'Balance (€)', example: 'Scalable Capital' },
+]
+
+const fieldClass = 'rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm'
+const labelClass = 'mb-1 block text-xs text-slate-500'
+
+// Local calendar day; toISOString() would give yesterday shortly after midnight.
+const today = () => new Date().toLocaleDateString('sv-SE')
+
+function AddEntryForm({ onAdded }: { onAdded: () => void }) {
+  const [type, setType] = useState<EntryType>('cash')
+  const [name, setName] = useState('')
+  const [amount, setAmount] = useState('')
+  const [changes, setChanges] = useState(false)
+  const [startDate, setStartDate] = useState(today())
+  const [rate, setRate] = useState('')
+  const [payment, setPayment] = useState('')
+
+  const entry = ENTRY_TYPES.find((t) => t.value === type)!
+  const isDebt = type === 'liability'
+  const canChange = isDebt || type === 'asset'
+  const scheduled = canChange && changes
+  const parsed = {
+    amount: parseAmount(amount),
+    rate: rate.trim() ? parseAmount(rate) : '0',
+    payment: payment.trim() ? parseAmount(payment) : '0',
+  }
+  const valid =
+    name.trim() !== '' &&
+    parsed.amount !== null &&
+    (!scheduled || (startDate !== '' && parsed.rate !== null && parsed.payment !== null))
+
+  const create = useMutation({
+    mutationFn: () =>
+      post('/api/accounts', {
+        name: name.trim(),
+        kind: type === 'cash' ? 'wallet' : type,
+        current_balance: parsed.amount,
+        ...(scheduled && {
+          start_date: startDate,
+          yearly_rate_pct: parsed.rate,
+          ...(isDebt && { monthly_payment: parsed.payment }),
+        }),
+      }),
+    onSuccess: () => {
+      setName('')
+      setAmount('')
+      setRate('')
+      setPayment('')
+      setStartDate(today())
+      onAdded()
+    },
+  })
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    if (valid) create.mutate()
+  }
+
+  return (
+    <form onSubmit={submit} className="space-y-3 rounded-xl bg-white p-4 shadow-sm">
+      <div className="flex flex-wrap items-end gap-3">
+        <div>
+          <label htmlFor="entry-type" className={labelClass}>Type</label>
+          <select
+            id="entry-type"
+            className={fieldClass}
+            value={type}
+            onChange={(e) => {
+              setType(e.target.value as EntryType)
+              setChanges(false)
+            }}
+          >
+            {ENTRY_TYPES.map((t) => (
+              <option key={t.value} value={t.value}>{t.label}</option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label htmlFor="entry-name" className={labelClass}>Name</label>
+          <input
+            id="entry-name"
+            className={`w-56 ${fieldClass}`}
+            placeholder={`e.g. ${entry.example}`}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </div>
+        <div>
+          <label htmlFor="entry-amount" className={labelClass}>
+            {!scheduled ? entry.amount : isDebt ? 'Owed on that date (€)' : 'Price paid (€)'}
+          </label>
+          <input
+            id="entry-amount"
+            inputMode="decimal"
+            className={`w-36 ${fieldClass}`}
+            placeholder="0,00"
+            value={amount}
+            onChange={(e) => setAmount(e.target.value)}
+          />
+        </div>
+        <button
+          className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+          disabled={!valid || create.isPending}
+        >
+          Add
+        </button>
+      </div>
+
+      {canChange && (
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={changes} onChange={(e) => setChanges(e.target.checked)} />
+          {isDebt
+            ? 'I pay this back monthly: lower the amount automatically'
+            : 'This loses value over time: lower the amount automatically'}
+        </label>
+      )}
+
+      {scheduled && (
+        <div className="flex flex-wrap items-end gap-3">
+          <div>
+            <label htmlFor="entry-date" className={labelClass}>
+              {isDebt ? 'Date of that amount' : 'Bought on'}
+            </label>
+            <input
+              id="entry-date"
+              type="date"
+              max={today()}
+              className={fieldClass}
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+            />
+          </div>
+          <div>
+            <label htmlFor="entry-rate" className={labelClass}>
+              {isDebt ? 'Interest per year (%)' : 'Value lost per year (%)'}
+            </label>
+            <input
+              id="entry-rate"
+              inputMode="decimal"
+              className={`w-36 ${fieldClass}`}
+              placeholder={isDebt ? 'e.g. 4' : 'e.g. 15'}
+              value={rate}
+              onChange={(e) => setRate(e.target.value)}
+            />
+          </div>
+          {isDebt && (
+            <div>
+              <label htmlFor="entry-payment" className={labelClass}>Monthly payment (€)</label>
+              <input
+                id="entry-payment"
+                inputMode="decimal"
+                className={`w-36 ${fieldClass}`}
+                placeholder="e.g. 200"
+                value={payment}
+                onChange={(e) => setPayment(e.target.value)}
+              />
+            </div>
+          )}
+        </div>
+      )}
+      {create.isError && <p className="text-sm text-red-600">{create.error.message}</p>}
+    </form>
+  )
+}
+
+function scheduleNote(a: Account) {
+  if (!a.start_date) return null
+  const start = `${eur(Number(a.start_value))} on ${a.start_date}`
+  const rate = Number(a.yearly_rate_pct)
+  if (a.kind === 'asset') return `${start}, loses ${rate}% a year`
+  return `${start}, pays ${eur(Number(a.monthly_payment))} a month${rate ? ` at ${rate}% interest` : ''}`
+}
+
 function ManualAccountsSection({
   accounts,
   onChange,
@@ -328,19 +525,6 @@ function ManualAccountsSection({
   accounts: Account[]
   onChange: () => void
 }) {
-  const [name, setName] = useState('')
-  const [kind, setKind] = useState('checking')
-  const [balance, setBalance] = useState('0')
-
-  const create = useMutation({
-    mutationFn: () =>
-      post('/api/accounts', { name, kind, current_balance: balance || '0' }),
-    onSuccess: () => {
-      setName('')
-      setBalance('0')
-      onChange()
-    },
-  })
   const remove = useMutation({
     mutationFn: (id: number) => del(`/api/accounts/${id}`),
     onSuccess: onChange,
@@ -357,66 +541,27 @@ function ManualAccountsSection({
   })
 
   const onRename = (a: Account) => {
-    const newName = prompt('New account name:', a.name)?.trim()
+    const newName = prompt('New name:', a.name)?.trim()
     if (newName && newName !== a.name) rename.mutate({ id: a.id, name: newName })
   }
 
   const onSetBalance = (a: Account) => {
-    const label = a.kind === 'liability' ? 'Amount owed (€):' : 'Current balance (€):'
-    const value = prompt(label, a.current_balance)?.trim().replace(',', '.')
-    if (value && !isNaN(Number(value))) updateBalance.mutate({ id: a.id, current_balance: value })
+    const label = a.kind === 'liability' ? 'Amount owed today (€):' : 'Value today (€):'
+    const input = prompt(label, a.value_today)
+    if (input === null) return
+    const value = parseAmount(input)
+    if (value === null) alert(`"${input}" is not an amount.`)
+    else updateBalance.mutate({ id: a.id, current_balance: value })
   }
 
   return (
     <section className="space-y-3">
-      <h2 className="font-semibold">All accounts</h2>
+      <h2 className="font-semibold">Everything you own and owe</h2>
       <p className="text-sm text-slate-500">
-        Rename any account with ✏️. Add manual accounts for anything without an API: cash, PayPal
-        (with CSV imports), loans and money owed (kind “liability”).
+        Add what your banks don’t know about: cash, debts, and belongings such as a car. All of it
+        counts towards your net worth.
       </p>
-      <div className="flex flex-wrap items-end gap-3 rounded-xl bg-white p-4 shadow-sm">
-        <div>
-          <label className="mb-1 block text-xs text-slate-500">Name</label>
-          <input
-            className="w-56 rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            placeholder="e.g. PayPal, Student loan"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </div>
-        <div>
-          <label className="mb-1 block text-xs text-slate-500">Type</label>
-          <select
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-            value={kind}
-            onChange={(e) => setKind(e.target.value)}
-          >
-            <option value="checking">Checking</option>
-            <option value="wallet">Wallet (PayPal/cash)</option>
-            <option value="card">Card</option>
-            <option value="investment">Investment</option>
-            <option value="liability">Liability (debt)</option>
-          </select>
-        </div>
-        <div>
-          <label className="mb-1 block text-xs text-slate-500">
-            {kind === 'liability' ? 'Amount owed (€)' : 'Current balance (€)'}
-          </label>
-          <input
-            className="w-36 rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            value={balance}
-            onChange={(e) => setBalance(e.target.value)}
-          />
-        </div>
-        <button
-          className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
-          disabled={!name.trim() || create.isPending}
-          onClick={() => create.mutate()}
-        >
-          Add
-        </button>
-        {create.isError && <p className="text-sm text-red-600">{(create.error as Error).message}</p>}
-      </div>
+      <AddEntryForm onAdded={onChange} />
 
       <div className="overflow-hidden rounded-xl bg-white shadow-sm">
         <table className="w-full text-sm">
@@ -427,14 +572,17 @@ function ManualAccountsSection({
                   {a.name}
                   <button
                     className="ml-2 rounded px-1.5 py-0.5 text-xs text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                    title="Rename account"
+                    title="Rename"
                     onClick={() => onRename(a)}
                   >
                     ✏️
                   </button>
+                  {a.start_date && (
+                    <div className="text-xs font-normal text-slate-500">{scheduleNote(a)}</div>
+                  )}
                 </td>
                 <td className="px-4 py-3 text-slate-500">
-                  {a.kind}
+                  {KIND_LABELS[a.kind]}
                   {a.connection_id !== null && (
                     <span className="ml-2 rounded bg-indigo-50 px-1.5 text-xs text-indigo-600">
                       connected
@@ -446,18 +594,16 @@ function ManualAccountsSection({
                     a.kind === 'liability' ? 'text-red-600' : ''
                   }`}
                 >
-                  {a.kind === 'liability'
-                    ? eur(-Number(a.current_balance))
-                    : eur(Number(a.current_balance))}
+                  {eur(a.kind === 'liability' ? -Number(a.value_today) : Number(a.value_today))}
                 </td>
-                <td className="px-4 py-3 text-right">
+                <td className="whitespace-nowrap px-4 py-3 text-right">
                   {a.connection_id === null && (
                     <>
                       <button
                         className="mr-2 rounded px-2 py-1 text-xs text-indigo-600 hover:bg-indigo-50"
                         onClick={() => onSetBalance(a)}
                       >
-                        set balance
+                        update amount
                       </button>
                       <button
                         className="rounded px-2 py-1 text-xs text-red-600 hover:bg-red-50"
@@ -474,7 +620,7 @@ function ManualAccountsSection({
             ))}
             {accounts.length === 0 && (
               <tr>
-                <td className="px-4 py-8 text-center text-slate-400">No accounts yet.</td>
+                <td className="px-4 py-8 text-center text-slate-400">Nothing added yet.</td>
               </tr>
             )}
           </tbody>

@@ -1,3 +1,5 @@
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -5,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.api.schemas import AccountIn, AccountOut, AccountUpdate
 from app.db.models import Account
 from app.db.session import get_db
+from app.services import networth
 
 router = APIRouter(prefix="/api/accounts", tags=["accounts"])
 
@@ -20,8 +23,11 @@ def list_accounts(include_inactive: bool = False, db: Session = Depends(get_db))
 @router.post("", response_model=AccountOut, status_code=201)
 def create_account(payload: AccountIn, db: Session = Depends(get_db)):
     account = Account(**payload.model_dump())
+    if account.start_date:
+        account.start_value = account.current_balance
     db.add(account)
     db.commit()
+    networth.take_snapshots(db)  # so today's chart point matches the headline
     return account
 
 
@@ -32,7 +38,12 @@ def update_account(account_id: int, payload: AccountUpdate, db: Session = Depend
         raise HTTPException(404, "Account not found")
     for key, value in payload.model_dump(exclude_unset=True).items():
         setattr(account, key, value)
+    if payload.current_balance is not None and account.start_date:
+        # A corrected value restarts the schedule from today.
+        account.start_value = payload.current_balance
+        account.start_date = date.today()
     db.commit()
+    networth.take_snapshots(db)
     return account
 
 

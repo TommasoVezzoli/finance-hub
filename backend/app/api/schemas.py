@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.db.models import AccountKind, CategoryKind, Provider, RuleMatchType
 
@@ -12,6 +12,26 @@ class AccountIn(BaseModel):
     currency: str = "EUR"
     current_balance: Decimal = Decimal("0")
     provider: Provider = Provider.manual
+    # With a start date, current_balance is the value on that day (e.g. the purchase price).
+    start_date: date | None = Field(None, ge=date(1950, 1, 1))
+    yearly_rate_pct: Decimal | None = Field(None, ge=0, lt=100)
+    monthly_payment: Decimal | None = Field(None, ge=0)
+
+    @model_validator(mode="after")
+    def _check_schedule(self):
+        if self.kind in (AccountKind.asset, AccountKind.liability) and self.current_balance < 0:
+            raise ValueError("Enter the amount as a positive number")
+        if self.start_date is None:
+            if self.yearly_rate_pct or self.monthly_payment:
+                raise ValueError("A date is needed to calculate the value over time")
+            return self
+        if self.kind not in (AccountKind.asset, AccountKind.liability):
+            raise ValueError("Only belongings and debts can change value over time")
+        if self.monthly_payment and self.kind != AccountKind.liability:
+            raise ValueError("Only debts have a monthly payment")
+        if self.start_date > date.today():
+            raise ValueError("The date cannot be in the future")
+        return self
 
 
 class AccountUpdate(BaseModel):
@@ -30,6 +50,11 @@ class AccountOut(BaseModel):
     kind: AccountKind
     currency: str
     current_balance: Decimal
+    value_today: Decimal
+    start_value: Decimal | None
+    start_date: date | None
+    yearly_rate_pct: Decimal | None
+    monthly_payment: Decimal | None
     is_active: bool
     last_synced_at: datetime | None
 
@@ -55,6 +80,7 @@ class TransactionOut(BaseModel):
     counterparty: str | None
     category_id: int | None
     is_internal_transfer: bool
+    excluded_from_analytics: bool
 
 
 class TransactionPage(BaseModel):
@@ -64,7 +90,8 @@ class TransactionPage(BaseModel):
 
 class TransactionUpdate(BaseModel):
     category_id: int | None = None
-    is_internal_transfer: bool | None = None
+    is_internal_transfer: bool = False
+    excluded_from_analytics: bool = False
 
 
 class RuleIn(BaseModel):
@@ -72,6 +99,7 @@ class RuleIn(BaseModel):
     pattern: str = Field(min_length=1, max_length=255)
     match_type: RuleMatchType = RuleMatchType.contains
     priority: int = 100
+    outgoing_only: bool = False
     apply_to_existing: bool = True
 
 
@@ -83,6 +111,7 @@ class RuleOut(BaseModel):
     pattern: str
     match_type: RuleMatchType
     priority: int
+    outgoing_only: bool
 
 
 class ManualTransactionIn(BaseModel):

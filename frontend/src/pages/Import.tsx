@@ -108,7 +108,7 @@ export default function ImportPage() {
               onChange={(e) => setAccountId(e.target.value)}
             >
               <option value="">Choose…</option>
-              {accounts.data?.map((a) => (
+              {accounts.data?.filter((a) => a.kind !== 'asset').map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.name}
                 </option>

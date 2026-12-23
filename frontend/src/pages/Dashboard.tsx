@@ -15,7 +15,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { eur, get, type Summary } from '../api'
+import { eur, get, KIND_LABELS, type Summary } from '../api'
 
 const PIE_COLORS = [
   '#6366f1', '#f59e0b', '#10b981', '#ef4444', '#8b5cf6',
@@ -32,11 +32,22 @@ function shiftMonth(month: string, delta: number) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
 }
 
-function StatCard({ label, value, accent }: { label: string; value: number; accent: string }) {
+function StatCard({
+  label,
+  value,
+  accent,
+  note,
+}: {
+  label: string
+  value: number
+  accent: string
+  note?: string
+}) {
   return (
     <div className="rounded-xl bg-white p-5 shadow-sm">
       <div className="text-sm text-slate-500">{label}</div>
       <div className={`mt-1 text-2xl font-semibold ${accent}`}>{eur(value)}</div>
+      {note && <div className="mt-1 text-xs text-slate-500">{note}</div>}
     </div>
   )
 }
@@ -73,11 +84,19 @@ export default function Dashboard() {
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
-        <StatCard label="Net worth (excl. debts)" value={s?.net_worth ?? 0} accent="text-slate-900" />
+      <div className="grid grid-cols-2 gap-4 xl:grid-cols-5">
+        <div className="col-span-2 xl:col-span-1">
+          <StatCard
+            label="Net worth"
+            value={s?.net_worth ?? 0}
+            accent="text-slate-900"
+            note={s && `${eur(s.liquid)} without belongings and debts`}
+          />
+        </div>
         <StatCard label="Cash" value={s?.cash ?? 0} accent="text-emerald-600" />
         <StatCard label="Investments" value={s?.investments ?? 0} accent="text-indigo-600" />
-        <StatCard label="Debts" value={-(s?.debts ?? 0)} accent="text-red-600" />
+        <StatCard label="Belongings" value={s?.belongings ?? 0} accent="text-amber-600" />
+        <StatCard label="Debts" value={s?.debts ? -s.debts : 0} accent="text-red-600" />
       </div>
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
@@ -114,7 +133,8 @@ export default function Dashboard() {
                 <div>
                   <div className="font-medium">{a.name}</div>
                   <div className="text-xs text-slate-400">
-                    {a.provider} · {a.kind}
+                    {a.provider === 'manual' ? '' : `${a.provider} · `}
+                    {KIND_LABELS[a.kind] ?? a.kind}
                   </div>
                 </div>
                 <div className={a.kind === 'liability' ? 'text-red-600' : ''}>
@@ -182,7 +202,10 @@ export default function Dashboard() {
         </div>
 
         <div className="rounded-xl bg-white p-5 shadow-sm">
-          <h2 className="mb-3 font-semibold">Income vs expenses</h2>
+          <h2 className="font-semibold">Income vs expenses</h2>
+          <p className="mb-3 text-xs text-slate-500">
+            Without transfers between your accounts and transactions you excluded.
+          </p>
           {monthly.data && monthly.data.length > 0 ? (
             <ResponsiveContainer width="100%" height={240}>
               <BarChart data={monthly.data}>

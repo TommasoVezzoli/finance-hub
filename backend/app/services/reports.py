@@ -2,10 +2,24 @@
 
 from datetime import date
 
-from sqlalchemy import extract, func, select
+from sqlalchemy import ColumnElement, and_, extract, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.db.models import Category, CategoryKind, Transaction
+
+
+def counts_in_analytics() -> ColumnElement[bool]:
+    """Real income and spending: no money moved between own accounts (flagged, or in a
+    transfer category such as Investments) and nothing the user excluded."""
+    transfer_categories = select(Category.id).where(Category.kind == CategoryKind.transfer)
+    return and_(
+        Transaction.is_internal_transfer.is_(False),
+        Transaction.excluded_from_analytics.is_(False),
+        or_(
+            Transaction.category_id.is_(None),
+            Transaction.category_id.not_in(transfer_categories),
+        ),
+    )
 
 
 def _month_bounds(month: str) -> tuple[date, date]:
@@ -16,7 +30,7 @@ def _month_bounds(month: str) -> tuple[date, date]:
 
 
 def spending_by_category(db: Session, month: str) -> list[dict]:
-    """Expense totals per category for a month (YYYY-MM), excluding internal transfers."""
+    """Expense totals per category for a month (YYYY-MM). See counts_in_analytics()."""
     start, end = _month_bounds(month)
     rows = db.execute(
         select(
@@ -29,7 +43,7 @@ def spending_by_category(db: Session, month: str) -> list[dict]:
         .join(Category, Category.id == Transaction.category_id, isouter=True)
         .where(
             Transaction.amount < 0,
-            Transaction.is_internal_transfer.is_(False),
+            counts_in_analytics(),
             Transaction.booking_date >= start,
             Transaction.booking_date < end,
         )
@@ -38,9 +52,6 @@ def spending_by_category(db: Session, month: str) -> list[dict]:
     ).all()
     out = []
     for cat_id, name, icon, total, count in rows:
-        category = db.get(Category, cat_id) if cat_id else None
-        if category and category.kind == CategoryKind.transfer:
-            continue
         out.append(
             {
                 "category_id": cat_id,
@@ -54,7 +65,7 @@ def spending_by_category(db: Session, month: str) -> list[dict]:
 
 
 def monthly_cashflow(db: Session, months: int = 12) -> list[dict]:
-    """Income vs expenses per month, excluding internal transfers."""
+    """Income vs expenses per month. See counts_in_analytics()."""
     rows = db.execute(
         select(
             extract("year", Transaction.booking_date).label("y"),
@@ -62,7 +73,7 @@ def monthly_cashflow(db: Session, months: int = 12) -> list[dict]:
             func.sum(func.max(Transaction.amount, 0)).label("income"),
             func.sum(func.min(Transaction.amount, 0)).label("expenses"),
         )
-        .where(Transaction.is_internal_transfer.is_(False))
+        .where(counts_in_analytics())
         .group_by("y", "m")
         .order_by("y", "m")
     ).all()

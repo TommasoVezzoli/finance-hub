@@ -1,7 +1,7 @@
 # Personal Finance Hub
 
 Self-hosted dashboard that aggregates UniCredit, Hype, Trade Republic and PayPal into one place:
-net worth (cash / investments / debts), categorized spending, and a live investments view.
+net worth (cash + investments + belongings − debts), categorized spending, and a live investments view.
 All data stays on your machine; credentials are encrypted at rest.
 
 ![Dashboard](docs/screenshots/dashboard.png)
@@ -76,8 +76,11 @@ Create a manual "PayPal" wallet account, then download Activity → CSV from Pay
   duplicates data.
 - **Categorization**: a rules engine (seeded with common Italian merchants) auto-categorizes on
   ingest; create your own rules from any transaction ("+ rule"), applied retroactively.
-- **Transfers**: opposite-amount pairs across your accounts within 3 days are flagged and excluded
-  from spending stats.
+- **Net worth**: cash + investments + belongings − debts. Belongings can lose a yearly percentage
+  of their value, debts can shrink with a monthly payment; both are estimates you can correct.
+- **Income and spending** leave out transfers between your own accounts: opposite-amount pairs
+  within 3 days, payments to someone with your name, and the transfer categories. In
+  **Transactions → Analytics** you can correct a guess or exclude any transaction.
 - **Snapshots**: daily per-account balance snapshots build the net-worth history chart
   (scheduler at 23:55 + after every sync).
 - **Scheduler**: connected accounts re-sync every 6h (configurable via `SYNC_INTERVAL_HOURS`).
@@ -130,7 +133,16 @@ Notes:
 ## Security notes
 
 - Servers bind to localhost by default (see `docker-compose.yml`).
-- Bank/TR credentials and sessions are Fernet-encrypted (`backend/data/.fernet.key`, chmod 600).
+- **Set a password** (sidebar) to encrypt the whole database (SQLCipher), the credentials key and
+  the Enable Banking private key. The readable originals are removed. The app then locks on every
+  backend start and after 30 idle minutes; background syncs only run once it has been unlocked.
+- The password cannot be recovered. To back up, stop the backend and copy `finance.enc.db` and
+  `vault.json` together. Backups made before setting a password stay readable: delete them.
+- Without a password, only bank/TR credentials are encrypted, and their key
+  (`backend/data/.fernet.key`) sits next to the database.
+- Not covered by the password: Trade Republic session cookies in `backend/data/tr/`.
+- Requests from other websites and unknown host names are refused.
+- None of this protects against someone who controls the computer while the app is unlocked.
 - `backend/data/` and `.env` are gitignored; nothing leaves your machine except calls to
   Enable Banking, Trade Republic and Yahoo Finance.
 - The Trade Republic integration is unofficial — use at your own risk; it only reads data.

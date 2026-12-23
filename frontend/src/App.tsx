@@ -5,6 +5,7 @@ import Investments from './pages/Investments'
 import Accounts from './pages/Accounts'
 import ImportPage from './pages/Import'
 import Advisor from './pages/Advisor'
+import { ProtectionStatus } from './LockGate'
 
 const nav = [
   { to: '/dashboard', label: 'Dashboard', icon: '📊' },
@@ -18,7 +19,7 @@ const nav = [
 export default function App() {
   return (
     <div className="flex min-h-screen">
-      <aside className="w-56 shrink-0 bg-slate-900 text-slate-200 flex flex-col">
+      <aside className="sticky top-0 z-10 flex h-screen w-56 shrink-0 flex-col overflow-y-auto bg-slate-900 text-slate-200">
         <div className="px-5 py-6 text-lg font-bold text-white">💶 Finance Hub</div>
         <nav className="flex flex-col gap-1 px-3">
           {nav.map((item) => (
@@ -36,7 +37,10 @@ export default function App() {
             </NavLink>
           ))}
         </nav>
-        <div className="mt-auto px-5 py-4 text-xs text-slate-500">
+        <div className="mt-auto px-3">
+          <ProtectionStatus />
+        </div>
+        <div className="px-5 py-4 text-xs text-slate-500">
           Self-hosted · data stays local
         </div>
       </aside>

@@ -12,12 +12,21 @@ import {
 
 const PAGE_SIZE = 50
 
+type CountsAs = 'counted' | 'transfer' | 'excluded'
+
+const COUNTS_AS_CHANGES: Record<CountsAs, Partial<Transaction>> = {
+  counted: { is_internal_transfer: false, excluded_from_analytics: false },
+  transfer: { is_internal_transfer: true, excluded_from_analytics: false },
+  excluded: { excluded_from_analytics: true },
+}
+
 export default function Transactions() {
   const queryClient = useQueryClient()
   const [page, setPage] = useState(0)
   const [search, setSearch] = useState('')
   const [accountId, setAccountId] = useState('')
   const [onlyUncategorized, setOnlyUncategorized] = useState(false)
+  const [onlyNotCounted, setOnlyNotCounted] = useState(false)
   const [ruleFor, setRuleFor] = useState<Transaction | null>(null)
 
   const accounts = useQuery({ queryKey: ['accounts'], queryFn: () => get<Account[]>('/api/accounts') })
@@ -27,30 +36,64 @@ export default function Transactions() {
   if (search) params.set('search', search)
   if (accountId) params.set('account_id', accountId)
   if (onlyUncategorized) params.set('uncategorized', 'true')
+  if (onlyNotCounted) params.set('not_counted', 'true')
 
   const txs = useQuery({
-    queryKey: ['transactions', page, search, accountId, onlyUncategorized],
+    queryKey: ['transactions', page, search, accountId, onlyUncategorized, onlyNotCounted],
     queryFn: () => get<{ items: Transaction[]; total: number }>(`/api/transactions?${params}`),
   })
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['transactions'] })
     queryClient.invalidateQueries({ queryKey: ['spending'] })
+    queryClient.invalidateQueries({ queryKey: ['monthly'] })
   }
 
-  const setCategory = useMutation({
-    mutationFn: ({ id, category_id }: { id: number; category_id: number | null }) =>
-      patch(`/api/transactions/${id}`, { category_id }),
+  const update = useMutation({
+    mutationFn: ({ id, changes }: { id: number; changes: Partial<Transaction> }) =>
+      patch(`/api/transactions/${id}`, changes),
     onSuccess: invalidate,
+    onError: (error) => alert(error.message),
   })
 
   const createRule = useMutation({
-    mutationFn: (payload: { category_id: number; pattern: string }) => post('/api/rules', payload),
+    mutationFn: (payload: { category_id: number; pattern: string; outgoing_only?: boolean }) =>
+      post('/api/rules', payload),
     onSuccess: () => {
       setRuleFor(null)
       invalidate()
     },
   })
+
+  // Labelling a payment for the first time offers to cover the whole merchant.
+  // Outgoing only: on incoming money the counterparty may be you, not the sender.
+  const chooseCategory = (tx: Transaction, categoryId: number | null) => {
+    update.mutate({ id: tx.id, changes: { category_id: categoryId } })
+    const merchant = tx.counterparty?.trim()
+    if (!categoryId || tx.category_id !== null || !merchant || Number(tx.amount) >= 0) return
+    const category = categories.data?.find((c) => c.id === categoryId)?.name
+    if (confirm(`Also use "${category}" for other uncategorized and future payments to ${merchant}?`)) {
+      createRule.mutate(
+        { category_id: categoryId, pattern: merchant, outgoing_only: true },
+        { onError: (error) => alert(error.message) },
+      )
+    }
+  }
+
+  // Transfer categories (Internal Transfer, Investments) are never counted either.
+  const inTransferCategory = (tx: Transaction) =>
+    categories.data?.find((c) => c.id === tx.category_id)?.kind === 'transfer'
+
+  const countsAs = (tx: Transaction): CountsAs => {
+    if (tx.excluded_from_analytics) return 'excluded'
+    return tx.is_internal_transfer || inTransferCategory(tx) ? 'transfer' : 'counted'
+  }
+
+  const setCountsAs = (tx: Transaction, value: CountsAs) => {
+    const changes = { ...COUNTS_AS_CHANGES[value] }
+    if (value === 'counted' && inTransferCategory(tx)) changes.category_id = null
+    update.mutate({ id: tx.id, changes })
+  }
 
   const accountName = (id: number) => accounts.data?.find((a) => a.id === id)?.name ?? id
 
@@ -80,7 +123,7 @@ export default function Transactions() {
           }}
         >
           <option value="">All accounts</option>
-          {accounts.data?.map((a) => (
+          {accounts.data?.filter((a) => a.kind !== 'asset').map((a) => (
             <option key={a.id} value={a.id}>
               {a.name}
             </option>
@@ -97,41 +140,46 @@ export default function Transactions() {
           />
           Uncategorized only
         </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={onlyNotCounted}
+            onChange={(e) => {
+              setOnlyNotCounted(e.target.checked)
+              setPage(0)
+            }}
+          />
+          Not counted only
+        </label>
         <span className="ml-auto text-sm text-slate-500">{total} transactions</span>
       </div>
 
-      <div className="overflow-hidden rounded-xl bg-white shadow-sm">
+      <div className="overflow-x-auto rounded-xl bg-white shadow-sm">
         <table className="w-full text-sm">
           <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
             <tr>
-              <th className="px-4 py-3">Date</th>
-              <th className="px-4 py-3">Description</th>
-              <th className="px-4 py-3">Account</th>
-              <th className="px-4 py-3">Category</th>
-              <th className="px-4 py-3 text-right">Amount</th>
-              <th className="px-4 py-3" />
+              <th className="px-3 py-3">Date</th>
+              <th className="px-3 py-3">Description</th>
+              <th className="px-3 py-3">Category</th>
+              <th className="px-3 py-3">Analytics</th>
+              <th className="px-3 py-3 text-right">Amount</th>
+              <th className="px-3 py-3" />
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
             {txs.data?.items.map((t) => (
-              <tr key={t.id} className={t.is_internal_transfer ? 'opacity-50' : ''}>
-                <td className="whitespace-nowrap px-4 py-2">{t.booking_date}</td>
-                <td className="max-w-md truncate px-4 py-2" title={t.description}>
-                  {t.description}
-                  {t.is_internal_transfer && (
-                    <span className="ml-2 rounded bg-slate-100 px-1.5 text-xs text-slate-500">transfer</span>
-                  )}
+              <tr key={t.id} className={countsAs(t) === 'counted' ? '' : 'bg-slate-50 text-slate-500'}>
+                <td className="whitespace-nowrap px-3 py-2">{t.booking_date}</td>
+                <td className="w-full max-w-0 px-3 py-2">
+                  <div className="truncate" title={t.description}>{t.description}</div>
+                  <div className="truncate text-xs text-slate-500">{accountName(t.account_id)}</div>
                 </td>
-                <td className="px-4 py-2 text-slate-500">{accountName(t.account_id)}</td>
-                <td className="px-4 py-2">
+                <td className="px-3 py-2">
                   <select
                     className="rounded border border-transparent bg-transparent py-1 text-sm hover:border-slate-300"
                     value={t.category_id ?? ''}
                     onChange={(e) =>
-                      setCategory.mutate({
-                        id: t.id,
-                        category_id: e.target.value ? Number(e.target.value) : null,
-                      })
+                      chooseCategory(t, e.target.value ? Number(e.target.value) : null)
                     }
                   >
                     <option value="">—</option>
@@ -142,14 +190,26 @@ export default function Transactions() {
                     ))}
                   </select>
                 </td>
+                <td className="px-3 py-2">
+                  <select
+                    aria-label={`Count ${t.description} in analytics`}
+                    className="rounded border border-transparent bg-transparent py-1 text-sm hover:border-slate-300"
+                    value={countsAs(t)}
+                    onChange={(e) => setCountsAs(t, e.target.value as CountsAs)}
+                  >
+                    <option value="counted">Counted</option>
+                    <option value="transfer">Own transfer</option>
+                    <option value="excluded">Excluded</option>
+                  </select>
+                </td>
                 <td
-                  className={`whitespace-nowrap px-4 py-2 text-right font-medium ${
-                    Number(t.amount) > 0 ? 'text-emerald-600' : ''
+                  className={`whitespace-nowrap px-3 py-2 text-right font-medium ${
+                    Number(t.amount) > 0 && countsAs(t) === 'counted' ? 'text-emerald-600' : ''
                   }`}
                 >
                   {eur(Number(t.amount))}
                 </td>
-                <td className="px-2 py-2">
+                <td className="whitespace-nowrap px-2 py-2">
                   <button
                     className="rounded px-2 py-1 text-xs text-indigo-600 hover:bg-indigo-50"
                     title="Create a rule from this transaction"

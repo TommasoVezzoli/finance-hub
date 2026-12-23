@@ -39,6 +39,8 @@ class NormalizedPosition:
 class SyncResult:
     accounts: list[NormalizedAccount]
     consent_expires_at: datetime | None = None
+    # Set when the connector learned something worth storing on the connection.
+    connection_data: dict | None = None
 
 
 class Connector(ABC):

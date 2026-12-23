@@ -120,6 +120,7 @@ def _search_transactions(
             "counterparty": t.counterparty,
             "category": t.category.name if t.category else None,
             "internal_transfer": t.is_internal_transfer,
+            "excluded_from_analytics": t.excluded_from_analytics,
         }
         for t in rows
     ]
@@ -202,10 +203,10 @@ TOOLS: list[Tool] = [
         name="get_net_worth_summary",
         description=(
             "Call this whenever the user asks about net worth, total wealth, account balances, "
-            "debts, or how their finances are trending. Returns cash/investments/debts totals, "
-            "per-account values and a 90-day net worth history. net_worth is liquid wealth "
-            "(cash + investments, where cash includes broker cash); debts are reported "
-            "separately and NOT subtracted from it."
+            "debts, or how their finances are trending. Returns totals, per-account values and "
+            "a 90-day net worth history. net_worth is cash + investments + belongings - debts "
+            "(debts are reported as a positive amount owed); liquid is cash + investments only. "
+            "Belongings are estimates."
         ),
         parameters={"type": "object", "properties": {}, "required": []},
         func=_net_worth_summary,
