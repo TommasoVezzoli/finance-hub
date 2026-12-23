@@ -5,6 +5,9 @@ Every transaction gets a dedup_hash:
 - otherwise hash account + date + amount + normalized description, with an
   occurrence counter so that N identical legitimate transactions on the same
   day survive, while re-imports of the same file/period are dropped.
+
+Bank syncs also skip rows that are already there under another id: some banks number
+their transactions anew when you reconnect.
 """
 
 import hashlib
@@ -19,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Account, Transaction, TransactionSource
 from app.services.categorize import categorize_transactions
+from app.services.transfers import detect_internal_transfers
 
 
 @dataclass
@@ -46,6 +50,26 @@ def compute_dedup_hash(account_id: int, tx: NormalizedTransaction, occurrence: i
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def _content(tx: NormalizedTransaction | Transaction) -> tuple:
+    return (tx.booking_date, Decimal(tx.amount), _normalize_description(tx.description))
+
+
+def _unmatched_contents(
+    db: Session, account: Account, items: list[NormalizedTransaction], matched: set[str]
+) -> Counter[tuple]:
+    """Stored rows of the same period that no item matched by id, counted by content."""
+    if not items:
+        return Counter()
+    days = [tx.booking_date for tx in items]
+    rows = db.scalars(
+        select(Transaction).where(
+            Transaction.account_id == account.id,
+            Transaction.booking_date.between(min(days), max(days)),
+        )
+    )
+    return Counter(_content(row) for row in rows if row.dedup_hash not in matched)
+
+
 def ingest_transactions(
     db: Session,
     account: Account,
@@ -60,9 +84,17 @@ def ingest_transactions(
         occurrences[key] += 1
         hashes.append(compute_dedup_hash(account.id, tx, occurrences[key]))
 
-    existing = set(
-        db.scalars(select(Transaction.dedup_hash).where(Transaction.dedup_hash.in_(hashes)))
-    )
+    existing: set[str] = set()
+    for start in range(0, len(hashes), 500):  # SQLite limits the parameters per query
+        chunk = hashes[start : start + 500]
+        existing.update(
+            db.scalars(select(Transaction.dedup_hash).where(Transaction.dedup_hash.in_(chunk)))
+        )
+
+    if source == TransactionSource.api:
+        known = _unmatched_contents(db, account, items, existing)
+    else:
+        known = Counter()
 
     inserted: list[Transaction] = []
     seen_in_batch: set[str] = set()
@@ -70,6 +102,10 @@ def ingest_transactions(
         if dedup_hash in existing or dedup_hash in seen_in_batch:
             continue
         seen_in_batch.add(dedup_hash)
+        content = _content(tx)
+        if known[content] > 0:
+            known[content] -= 1
+            continue
         row = Transaction(
             account_id=account.id,
             booking_date=tx.booking_date,
@@ -89,29 +125,3 @@ def ingest_transactions(
     detect_internal_transfers(db, inserted)
     db.commit()
     return inserted
-
-
-def detect_internal_transfers(db: Session, new_transactions: list[Transaction]) -> int:
-    """Flag pairs of opposite-amount transactions across own accounts within 3 days."""
-    count = 0
-    for tx in new_transactions:
-        if tx.is_internal_transfer:
-            continue
-        counterpart = db.scalars(
-            select(Transaction)
-            .where(
-                Transaction.account_id != tx.account_id,
-                Transaction.amount == -tx.amount,
-                Transaction.booking_date.between(
-                    date.fromordinal(tx.booking_date.toordinal() - 3),
-                    date.fromordinal(tx.booking_date.toordinal() + 3),
-                ),
-                Transaction.is_internal_transfer.is_(False),
-            )
-            .limit(1)
-        ).first()
-        if counterpart is not None:
-            tx.is_internal_transfer = True
-            counterpart.is_internal_transfer = True
-            count += 2
-    return count

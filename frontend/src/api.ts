@@ -1,6 +1,18 @@
+export class ApiError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+/** Fired when the backend answers that it is locked; LockGate listens for it. */
+export const LOCKED_EVENT = 'finance-hub:locked'
+
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const resp = await fetch(url, options)
   if (!resp.ok) {
+    if (resp.status === 401) window.dispatchEvent(new Event(LOCKED_EVENT))
     let detail = resp.statusText
     try {
       const body = await resp.json()
@@ -8,7 +20,7 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
     } catch {
       /* non-JSON error */
     }
-    throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail))
+    throw new ApiError(resp.status, typeof detail === 'string' ? detail : JSON.stringify(detail))
   }
   if (resp.status === 204) return undefined as T
   return resp.json()
@@ -36,9 +48,15 @@ export interface Account {
   connection_id: number | null
   provider: string
   name: string
-  kind: 'checking' | 'card' | 'investment' | 'wallet' | 'liability'
+  kind: 'checking' | 'card' | 'investment' | 'wallet' | 'liability' | 'asset'
   currency: string
   current_balance: string
+  value_today: string
+  start_value: string | null
+  start_date: string | null
+  yearly_rate_pct: string | null
+  monthly_payment: string | null
+  linked_account_id: number | null
   is_active: boolean
   last_synced_at: string | null
 }
@@ -48,6 +66,7 @@ export interface Category {
   name: string
   icon: string | null
   kind: 'expense' | 'income' | 'transfer'
+  is_custom: boolean
 }
 
 export interface Transaction {
@@ -60,12 +79,15 @@ export interface Transaction {
   counterparty: string | null
   category_id: number | null
   is_internal_transfer: boolean
+  excluded_from_analytics: boolean
 }
 
 export interface Summary {
   net_worth: number
+  liquid: number
   cash: number
   investments: number
+  belongings: number
   debts: number
   accounts: {
     id: number
@@ -74,6 +96,7 @@ export interface Summary {
     kind: string
     currency: string
     value: number
+    broker_cash?: number
     last_synced_at: string | null
   }[]
 }
@@ -130,6 +153,7 @@ export async function streamAdvisorChat(
     body: JSON.stringify(body),
     signal,
   })
+  if (resp.status === 401) window.dispatchEvent(new Event(LOCKED_EVENT))
   if (!resp.ok || !resp.body) throw new Error(resp.statusText)
   const reader = resp.body.getReader()
   const decoder = new TextDecoder()
@@ -152,7 +176,46 @@ export async function streamAdvisorChat(
   }
 }
 
+export const KIND_LABELS: Record<string, string> = {
+  checking: 'Checking',
+  card: 'Card',
+  investment: 'Investment',
+  wallet: 'Wallet or cash',
+  liability: 'Debt',
+  asset: 'Belonging',
+}
+
+/** Read an amount typed the European or English way ("1.500", "1.500,50", "1500.50").
+ *  Returns null when it is not a number. */
+export function parseAmount(input: string): string | null {
+  let text = input.replace(/[\s€]/g, '')
+  if (text.includes(',')) text = text.replace(/\./g, '').replace(',', '.')
+  else if (/^-?[1-9]\d{0,2}(\.\d{3})+$/.test(text)) text = text.replace(/\./g, '')
+  return /^-?\d+(\.\d+)?$/.test(text) ? text : null
+}
+
+const euro = new Intl.NumberFormat('it-IT', {
+  style: 'currency',
+  currency: 'EUR',
+  useGrouping: 'always',
+})
+const euroWhole = new Intl.NumberFormat('it-IT', {
+  style: 'currency',
+  currency: 'EUR',
+  useGrouping: 'always',
+  maximumFractionDigits: 0,
+})
+// A real minus sign lines up with digits; the hyphen Intl gives does not.
+const minus = (text: string) => text.replace('-', '−')
+
 export const eur = (value: number | null | undefined) =>
-  value == null
-    ? '—'
-    : new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' }).format(value)
+  value == null ? '—' : minus(euro.format(value))
+export const eurWhole = (value: number) => minus(euroWhole.format(value))
+export const eurSigned = (value: number) => (value > 0 ? '+' : '') + eur(value)
+
+/** "2026-12-23" as "23 Dec 2026", or without the year when it is this year. */
+export function formatDay(day: string) {
+  const date = new Date(`${day.slice(0, 10)}T12:00:00`)
+  const year = date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric'
+  return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year })
+}

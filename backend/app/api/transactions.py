@@ -2,11 +2,13 @@ from datetime import date
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.api.schemas import (
+    CategoryIn,
     CategoryOut,
+    CategoryUpdate,
     ManualTransactionIn,
     RuleIn,
     RuleOut,
@@ -15,9 +17,12 @@ from app.api.schemas import (
     TransactionUpdate,
 )
 from app.db.models import Category, CategoryRule, Transaction, TransactionSource
+from app.db.seed import BUILTIN_CATEGORIES
 from app.db.session import get_db
 from app.services.categorize import apply_rule_retroactively
 from app.services.ingest import NormalizedTransaction, compute_dedup_hash
+from app.services.reports import counts_in_analytics
+from app.services.transfers import set_transfer_by_user
 
 router = APIRouter(prefix="/api", tags=["transactions"])
 
@@ -31,6 +36,7 @@ def list_transactions(
     date_to: date | None = None,
     search: str | None = None,
     include_transfers: bool = True,
+    not_counted: bool = False,
     limit: int = 50,
     offset: int = 0,
     db: Session = Depends(get_db),
@@ -53,6 +59,9 @@ def list_transactions(
         )
     if not include_transfers:
         query = query.where(Transaction.is_internal_transfer.is_(False))
+
+    if not_counted:
+        query = query.where(~counts_in_analytics())
 
     total = db.scalar(select(func.count()).select_from(query.subquery()))
     items = db.scalars(
@@ -97,15 +106,75 @@ def update_transaction(tx_id: int, payload: TransactionUpdate, db: Session = Dep
     if tx is None:
         raise HTTPException(404, "Transaction not found")
     data = payload.model_dump(exclude_unset=True)
+    if "is_internal_transfer" in data:
+        set_transfer_by_user(db, tx, data.pop("is_internal_transfer"))
     for key, value in data.items():
         setattr(tx, key, value)
     db.commit()
     return tx
 
 
+def _category_out(category: Category) -> CategoryOut:
+    return CategoryOut(
+        id=category.id,
+        name=category.name,
+        icon=category.icon,
+        kind=category.kind,
+        is_custom=category.name not in BUILTIN_CATEGORIES,
+    )
+
+
+def _check_name_is_free(db: Session, name: str, except_id: int | None = None) -> None:
+    for category in db.scalars(select(Category)):
+        if category.name.casefold() == name.casefold() and category.id != except_id:
+            raise HTTPException(409, f"You already have a category called {category.name}")
+
+
+def _own_category(db: Session, category_id: int) -> Category:
+    category = db.get(Category, category_id)
+    if category is None:
+        raise HTTPException(404, "Category not found")
+    if category.name in BUILTIN_CATEGORIES:
+        raise HTTPException(400, "Built-in categories cannot be changed")
+    return category
+
+
 @router.get("/categories", response_model=list[CategoryOut])
 def list_categories(db: Session = Depends(get_db)):
-    return db.scalars(select(Category).order_by(Category.kind, Category.name)).all()
+    categories = db.scalars(select(Category).order_by(Category.kind, Category.name))
+    return [_category_out(c) for c in categories]
+
+
+@router.post("/categories", response_model=CategoryOut, status_code=201)
+def create_category(payload: CategoryIn, db: Session = Depends(get_db)):
+    _check_name_is_free(db, payload.name)
+    category = Category(**payload.model_dump())
+    db.add(category)
+    db.commit()
+    return _category_out(category)
+
+
+@router.patch("/categories/{category_id}", response_model=CategoryOut)
+def update_category(category_id: int, payload: CategoryUpdate, db: Session = Depends(get_db)):
+    category = _own_category(db, category_id)
+    _check_name_is_free(db, payload.name, except_id=category_id)
+    category.name = payload.name
+    category.icon = payload.icon
+    db.commit()
+    return _category_out(category)
+
+
+@router.delete("/categories/{category_id}", status_code=204)
+def delete_category(category_id: int, db: Session = Depends(get_db)):
+    """Its transactions become uncategorized; its rules are deleted with it."""
+    category = _own_category(db, category_id)
+    db.execute(
+        update(Transaction)
+        .where(Transaction.category_id == category_id)
+        .values(category_id=None)
+    )
+    db.delete(category)
+    db.commit()
 
 
 @router.get("/rules", response_model=list[RuleOut])
@@ -122,6 +191,7 @@ def create_rule(payload: RuleIn, db: Session = Depends(get_db)):
         pattern=payload.pattern,
         match_type=payload.match_type,
         priority=payload.priority,
+        outgoing_only=payload.outgoing_only,
     )
     db.add(rule)
     db.commit()

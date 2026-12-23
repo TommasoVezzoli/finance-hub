@@ -79,6 +79,10 @@ def fetch_quotes(tickers: list[str]) -> dict[str, Decimal]:
     for ticker in set(tickers):
         try:
             info = yf.Ticker(ticker).fast_info
+            if info.currency and info.currency != "EUR":
+                # Every total is in euros, so another currency would give a wrong value.
+                logger.warning("skipping %s: quoted in %s", ticker, info.currency)
+                continue
             price = info.last_price
             if price:
                 prices[ticker] = Decimal(str(round(price, 4)))

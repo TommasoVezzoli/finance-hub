@@ -22,8 +22,10 @@ from app.db.models import (
     TransactionSource,
 )
 from app.services import networth
-from app.services.crypto import decrypt_dict
+from app.services.crypto import decrypt_dict, encrypt_dict
 from app.services.ingest import ingest_transactions
+from app.services.savings import update_linked_accounts
+from app.services.transfers import flag_payments_to_self
 
 logger = logging.getLogger(__name__)
 
@@ -32,11 +34,15 @@ INCREMENTAL_OVERLAP_DAYS = 14
 
 
 def _build_connector(connection: Connection) -> Connector:
-    data = decrypt_dict(connection.encrypted_data)
+    data = decrypt_dict(connection.encrypted_data) if connection.encrypted_data else {}
     if connection.provider == Provider.trade_republic:
         from app.connectors.traderepublic import TradeRepublicConnector
 
         return TradeRepublicConnector(data)
+    if connection.provider == Provider.scalable:
+        from app.connectors.scalable import ScalableConnector
+
+        return ScalableConnector()
     from app.connectors.enablebanking import EnableBankingConnector
 
     data.setdefault("aspsp_name", connection.name)
@@ -60,7 +66,8 @@ def _upsert_account(db: Session, connection: Connection, data: NormalizedAccount
         )
         db.add(account)
         db.flush()
-    account.current_balance = data.balance
+    if data.balance is not None:
+        account.current_balance = data.balance
     account.last_synced_at = datetime.utcnow()
     return account
 
@@ -85,6 +92,16 @@ def _sync_positions(db: Session, account: Account, normalized: NormalizedAccount
     for isin, row in existing.items():
         if isin not in seen:
             row.quantity = Decimal("0")  # sold; keep history but zero it out
+
+
+def _holder_names(db: Session) -> set[str]:
+    """Names on your connected bank accounts."""
+    names = set()
+    for connection in db.scalars(select(Connection).where(Connection.encrypted_data.is_not(None))):
+        for account in decrypt_dict(connection.encrypted_data).get("accounts") or []:
+            if account.get("holder"):
+                names.add(account["holder"])
+    return names
 
 
 def sync_connection(db: Session, connection: Connection) -> dict:
@@ -117,6 +134,9 @@ def sync_connection(db: Session, connection: Connection) -> dict:
         db.commit()
         raise
 
+    if result.connection_data is not None:
+        connection.encrypted_data = encrypt_dict(result.connection_data)
+
     stats = {}
     for normalized in result.accounts:
         account = _upsert_account(db, connection, normalized)
@@ -125,6 +145,8 @@ def sync_connection(db: Session, connection: Connection) -> dict:
             db, account, normalized.transactions, TransactionSource.api
         )
         stats[account.name] = {"new_transactions": len(inserted)}
+    flag_payments_to_self(db, _holder_names(db))
+    update_linked_accounts(db)
 
     connection.status = ConnectionStatus.active
     connection.last_error = None

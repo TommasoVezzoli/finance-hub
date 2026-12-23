@@ -20,7 +20,7 @@ class NormalizedAccount:
     name: str
     kind: AccountKind
     currency: str
-    balance: Decimal
+    balance: Decimal | None  # None: unknown right now, keep the last one
     transactions: list[NormalizedTransaction] = field(default_factory=list)
     positions: list["NormalizedPosition"] = field(default_factory=list)
 
@@ -39,6 +39,8 @@ class NormalizedPosition:
 class SyncResult:
     accounts: list[NormalizedAccount]
     consent_expires_at: datetime | None = None
+    # Set when the connector learned something worth storing on the connection.
+    connection_data: dict | None = None
 
 
 class Connector(ABC):

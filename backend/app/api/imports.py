@@ -15,6 +15,7 @@ from app.connectors.csv_import import (
 from app.db.models import Account, TransactionSource
 from app.db.session import get_db
 from app.services.ingest import ingest_transactions
+from app.services.savings import update_linked_accounts
 
 router = APIRouter(prefix="/api/import", tags=["import"])
 
@@ -81,6 +82,7 @@ async def commit(
     except CsvParseError as exc:
         raise HTTPException(422, str(exc))
     inserted = ingest_transactions(db, account, items, TransactionSource.csv)
+    update_linked_accounts(db)
     return ImportCommitResult(
         parsed=len(items),
         imported=len(inserted),

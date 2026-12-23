@@ -1,205 +1,225 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import {
-  Area,
-  AreaChart,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  Legend,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts'
-import { eur, get, type Summary } from '../api'
+import { ChevronDown } from 'lucide-react'
+import { eur, eurSigned, formatDay, get, type Summary } from '../api'
+import { CashflowChart, NetWorthChart, type MonthPoint, type NetWorthPoint } from '../charts'
+import { BarList, ErrorText, Money, Segmented, Stepper } from '../ui'
 
-const PIE_COLORS = [
-  '#6366f1', '#f59e0b', '#10b981', '#ef4444', '#8b5cf6',
-  '#06b6d4', '#f97316', '#84cc16', '#ec4899', '#64748b',
-]
+type Range = '1M' | '3M' | '1Y'
+const RANGE_DAYS: Record<Range, number> = { '1M': 31, '3M': 92, '1Y': 366 }
+const RANGES = (Object.keys(RANGE_DAYS) as Range[]).map((r) => ({ value: r, label: r }))
 
-function currentMonth() {
-  return new Date().toISOString().slice(0, 7)
-}
+// Local calendar day; toISOString() would give yesterday shortly after midnight.
+const localDay = (d: Date) => d.toLocaleDateString('sv-SE')
+const currentMonth = () => localDay(new Date()).slice(0, 7)
 
 function shiftMonth(month: string, delta: number) {
   const [y, m] = month.split('-').map(Number)
-  const d = new Date(y, m - 1 + delta, 1)
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+  return localDay(new Date(y, m - 1 + delta, 1)).slice(0, 7)
 }
 
-function StatCard({ label, value, accent }: { label: string; value: number; accent: string }) {
-  return (
-    <div className="rounded-xl bg-white p-5 shadow-sm">
-      <div className="text-sm text-slate-500">{label}</div>
-      <div className={`mt-1 text-2xl font-semibold ${accent}`}>{eur(value)}</div>
-    </div>
-  )
+function pointsSince(points: NetWorthPoint[], days: number) {
+  const start = new Date()
+  start.setDate(start.getDate() - days)
+  const from = localDay(start)
+  return points.filter((p) => p.date >= from)
 }
 
 export default function Dashboard() {
   const [month, setMonth] = useState(currentMonth())
+  const [range, setRange] = useState<Range>('3M')
 
-  const summary = useQuery({ queryKey: ['summary'], queryFn: () => get<Summary>('/api/dashboard/summary') })
+  const summary = useQuery({
+    queryKey: ['summary'],
+    queryFn: () => get<Summary>('/api/dashboard/summary'),
+  })
   const history = useQuery({
     queryKey: ['networth-history'],
-    queryFn: () => get<{ date: string; net_worth: number }[]>('/api/dashboard/networth-history'),
+    queryFn: () => get<NetWorthPoint[]>('/api/dashboard/networth-history'),
   })
   const spending = useQuery({
     queryKey: ['spending', month],
     queryFn: () =>
-      get<{ category: string; icon: string; total: number; count: number }[]>(
+      get<{ category: string; icon: string | null; total: number; count: number }[]>(
         `/api/dashboard/spending?month=${month}`,
       ),
   })
   const monthly = useQuery({
     queryKey: ['monthly'],
-    queryFn: () => get<{ month: string; income: number; expenses: number }[]>('/api/dashboard/monthly'),
+    queryFn: () => get<MonthPoint[]>('/api/dashboard/monthly'),
   })
 
   const s = summary.data
+  const points = pointsSince(history.data ?? [], RANGE_DAYS[range])
+  const change = s && points.length > 1 ? s.net_worth - points[0].net_worth : null
+  const spent = spending.data?.reduce((sum, c) => sum + c.total, 0) ?? 0
+  const monthName = new Date(`${month}-15T12:00:00`).toLocaleDateString('en-GB', {
+    month: 'long',
+    year: 'numeric',
+  })
 
   return (
-    <div className="space-y-6">
-      <h1 className="text-2xl font-bold">Dashboard</h1>
-
-      {summary.isError && (
-        <div className="rounded-lg bg-red-50 p-4 text-sm text-red-700">
-          Could not reach the backend: {(summary.error as Error).message}
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
-        <StatCard label="Net worth (excl. debts)" value={s?.net_worth ?? 0} accent="text-slate-900" />
-        <StatCard label="Cash" value={s?.cash ?? 0} accent="text-emerald-600" />
-        <StatCard label="Investments" value={s?.investments ?? 0} accent="text-indigo-600" />
-        <StatCard label="Debts" value={-(s?.debts ?? 0)} accent="text-red-600" />
-      </div>
-
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
-        <div className="rounded-xl bg-white p-5 shadow-sm xl:col-span-2">
-          <h2 className="mb-3 font-semibold">Net worth over time</h2>
-          {history.data && history.data.length > 1 ? (
-            <ResponsiveContainer width="100%" height={260}>
-              <AreaChart data={history.data}>
-                <defs>
-                  <linearGradient id="nw" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#6366f1" stopOpacity={0.5} />
-                    <stop offset="95%" stopColor="#6366f1" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="date" tick={{ fontSize: 12 }} minTickGap={40} />
-                <YAxis tick={{ fontSize: 12 }} width={80} tickFormatter={(v) => eur(v)} />
-                <Tooltip formatter={(v) => eur(Number(v))} />
-                <Area type="monotone" dataKey="net_worth" stroke="#6366f1" fill="url(#nw)" name="Net worth" />
-              </AreaChart>
-            </ResponsiveContainer>
+    <div className="space-y-12">
+      <section aria-label="Net worth">
+        <h1 className="mb-1 text-base font-medium tracking-normal text-muted">Net worth</h1>
+        <Money
+          value={s?.net_worth}
+          className="block text-5xl leading-tight font-semibold tracking-tight md:text-6xl"
+        />
+        <p className="mt-1 min-h-6">
+          {change !== null && (
+            <>
+              <span className={change >= 0 ? 'text-gain' : 'text-loss'}>{eurSigned(change)}</span>
+              <span className="text-muted"> since {formatDay(points[0].date)}</span>
+            </>
+          )}
+        </p>
+        <ErrorText error={summary.error} />
+        <div className="mt-6">
+          {points.length > 1 ? (
+            <NetWorthChart points={points} />
           ) : (
-            <p className="py-16 text-center text-sm text-slate-400">
-              History builds up as daily snapshots are taken after each sync.
-            </p>
+            history.data && (
+              <p className="border-y border-line py-10 text-muted">
+                Your chart starts once there are two days of balances. One is saved after every
+                sync.
+              </p>
+            )
           )}
         </div>
-
-        <div className="rounded-xl bg-white p-5 shadow-sm">
-          <h2 className="mb-3 font-semibold">Accounts</h2>
-          <ul className="divide-y divide-slate-100 text-sm">
-            {s?.accounts.map((a) => (
-              <li key={a.id} className="flex items-center justify-between py-2">
-                <div>
-                  <div className="font-medium">{a.name}</div>
-                  <div className="text-xs text-slate-400">
-                    {a.provider} · {a.kind}
-                  </div>
-                </div>
-                <div className={a.kind === 'liability' ? 'text-red-600' : ''}>
-                  {a.kind === 'liability' ? eur(-a.value) : eur(a.value)}
-                </div>
-              </li>
-            ))}
-            {s && s.accounts.length === 0 && (
-              <p className="py-8 text-center text-slate-400">
-                No accounts yet — add one from the Accounts page.
-              </p>
-            )}
-          </ul>
+        <div className="mt-3 -ml-3">
+          <Segmented label="Period" options={RANGES} value={range} onChange={setRange} />
         </div>
-      </div>
+      </section>
 
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
-        <div className="rounded-xl bg-white p-5 shadow-sm">
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="font-semibold">Spending by category</h2>
-            <div className="flex items-center gap-2 text-sm">
-              <button className="rounded px-2 py-1 hover:bg-slate-100" onClick={() => setMonth(shiftMonth(month, -1))}>
-                ←
-              </button>
-              <span className="font-mono">{month}</span>
-              <button
-                className="rounded px-2 py-1 hover:bg-slate-100 disabled:opacity-30"
-                disabled={month >= currentMonth()}
-                onClick={() => setMonth(shiftMonth(month, 1))}
-              >
-                →
-              </button>
-            </div>
+      <div className="grid grid-cols-1 gap-12 lg:grid-cols-2 lg:gap-16">
+        <section>
+          <h2 className="mb-2 flex min-h-10 items-center">What it is made of</h2>
+          {s && <Breakdown summary={s} />}
+        </section>
+
+        <section>
+          <div className="mb-2 flex min-h-10 flex-wrap items-center justify-between gap-2">
+            <h2>Spending</h2>
+            <Stepper
+              what="month"
+              label={monthName}
+              onPrevious={() => setMonth(shiftMonth(month, -1))}
+              onNext={() => setMonth(shiftMonth(month, 1))}
+              nextDisabled={month >= currentMonth()}
+            />
           </div>
           {spending.data && spending.data.length > 0 ? (
-            <div className="flex items-center">
-              <ResponsiveContainer width="55%" height={240}>
-                <PieChart>
-                  <Pie data={spending.data} dataKey="total" nameKey="category" innerRadius={55} outerRadius={90}>
-                    {spending.data.map((_, i) => (
-                      <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} />
-                    ))}
-                  </Pie>
-                  <Tooltip formatter={(v) => eur(Number(v))} />
-                </PieChart>
-              </ResponsiveContainer>
-              <ul className="flex-1 space-y-1 text-sm">
-                {spending.data.map((c, i) => (
-                  <li key={c.category} className="flex justify-between">
-                    <span>
-                      <span
-                        className="mr-2 inline-block h-2.5 w-2.5 rounded-full"
-                        style={{ background: PIE_COLORS[i % PIE_COLORS.length] }}
-                      />
-                      {c.icon} {c.category}
-                    </span>
-                    <span className="font-medium">{eur(c.total)}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
+            <>
+              <Money value={spent} className="mb-6 block text-3xl font-semibold tracking-tight" />
+              <BarList
+                rows={spending.data.map((c) => ({
+                  key: c.category,
+                  label: c.category,
+                  category: { name: c.category, icon: c.icon },
+                  value: c.total,
+                }))}
+              />
+            </>
           ) : (
-            <p className="py-16 text-center text-sm text-slate-400">No expenses recorded for {month}.</p>
+            spending.data && <p className="py-6 text-muted">Nothing spent in {monthName}.</p>
           )}
-        </div>
-
-        <div className="rounded-xl bg-white p-5 shadow-sm">
-          <h2 className="mb-3 font-semibold">Income vs expenses</h2>
-          {monthly.data && monthly.data.length > 0 ? (
-            <ResponsiveContainer width="100%" height={240}>
-              <BarChart data={monthly.data}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="month" tick={{ fontSize: 12 }} />
-                <YAxis tick={{ fontSize: 12 }} width={70} tickFormatter={(v) => eur(v)} />
-                <Tooltip formatter={(v) => eur(Number(v))} />
-                <Legend />
-                <Bar dataKey="income" fill="#10b981" name="Income" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="expenses" fill="#ef4444" name="Expenses" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          ) : (
-            <p className="py-16 text-center text-sm text-slate-400">Import transactions to see cashflow.</p>
-          )}
-        </div>
+          <ErrorText error={spending.error} />
+        </section>
       </div>
+
+      <section>
+        <h2>Money in and out</h2>
+        <p className="mb-4 text-sm text-muted">
+          Leaves out transfers between your accounts and transactions you excluded.
+        </p>
+        {monthly.data && monthly.data.length > 0 ? (
+          <CashflowChart months={monthly.data} />
+        ) : (
+          monthly.data && (
+            <p className="py-6 text-muted">This fills in once you have transactions.</p>
+          )
+        )}
+        <ErrorText error={monthly.error} />
+      </section>
+    </div>
+  )
+}
+
+interface Part {
+  label: string
+  total: number
+  accounts: { id: number; name: string; value: number }[]
+}
+
+function partsOf(s: Summary): Part[] {
+  const ofKind = (...kinds: string[]) => s.accounts.filter((a) => kinds.includes(a.kind))
+  const brokers = ofKind('investment')
+  const parts: Part[] = [
+    {
+      label: 'Cash',
+      total: s.cash,
+      accounts: [
+        ...ofKind('checking', 'card', 'wallet'),
+        // Money waiting at a broker is cash, so it is listed here too.
+        ...brokers
+          .filter((a) => a.broker_cash)
+          .map((a) => ({ ...a, name: `${a.name} (uninvested)`, value: a.broker_cash! })),
+      ],
+    },
+    {
+      label: 'Investments',
+      total: s.investments,
+      accounts: brokers.map((a) => ({ ...a, value: a.value - (a.broker_cash ?? 0) })),
+    },
+    { label: 'Belongings', total: s.belongings, accounts: ofKind('asset') },
+    {
+      label: 'Debts',
+      total: -s.debts,
+      accounts: ofKind('liability').map((a) => ({ ...a, value: -a.value })),
+    },
+  ]
+  return parts.filter((p) => p.accounts.length > 0)
+}
+
+function Breakdown({ summary }: { summary: Summary }) {
+  const parts = partsOf(summary)
+  if (parts.length === 0) {
+    return (
+      <div className="py-6">
+        <p className="mb-4 text-muted">Connect a bank or add what you own to see it here.</p>
+        <Link to="/accounts" className="btn btn-primary">
+          Go to accounts
+        </Link>
+      </div>
+    )
+  }
+  return (
+    <div>
+      {parts.map((p) => (
+        <details key={p.label} className="group border-b border-line">
+          <summary className="flex min-h-16 list-none items-center gap-3 [&::-webkit-details-marker]:hidden">
+            <span className="flex-1 font-medium">{p.label}</span>
+            <span className={`font-semibold ${p.total < 0 ? 'text-loss' : ''}`}>
+              {eur(p.total)}
+            </span>
+            <ChevronDown
+              size={18}
+              aria-hidden="true"
+              className="text-muted group-open:rotate-180"
+            />
+          </summary>
+          <ul className="pb-3">
+            {p.accounts.map((a) => (
+              <li key={a.id} className="flex justify-between gap-4 py-2 pr-[1.875rem] text-muted">
+                <span className="min-w-0 truncate">{a.name}</span>
+                <span className="shrink-0">{eur(a.value)}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      ))}
     </div>
   )
 }

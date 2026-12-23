@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { ArrowUp } from 'lucide-react'
 import { get, streamAdvisorChat, type AdvisorStatus } from '../api'
+import { ErrorText, PageHeader } from '../ui'
 
 interface ChatMessage {
   role: 'user' | 'assistant'
@@ -20,6 +22,12 @@ const TOOL_LABELS: Record<string, string> = {
   get_market_overview: 'scanning the market…',
   get_instrument_news: 'reading the news…',
 }
+
+const EXAMPLES = [
+  'How much did I spend on groceries last month?',
+  'How is my portfolio doing?',
+  'Where could I save money?',
+]
 
 /** Minimal markdown-ish rendering: paragraphs, **bold** and lists. */
 function renderInline(text: string, key: number) {
@@ -66,19 +74,17 @@ function Markdownish({ text }: { text: string }) {
 
 function SetupCard({ status }: { status: AdvisorStatus }) {
   return (
-    <div className="mx-auto max-w-xl rounded-xl bg-white p-8 shadow-sm">
-      <div className="mb-3 text-4xl">🤖</div>
-      <h2 className="mb-2 text-lg font-semibold">Advisor not configured</h2>
-      <p className="mb-4 text-sm text-slate-600">
-        No API key found for provider <code className="rounded bg-slate-100 px-1">{status.provider}</code>.
-        Get a free key (Groq works out of the box) and set it in <code className="rounded bg-slate-100 px-1">backend/.env</code>:
+    <div className="max-w-xl space-y-4">
+      <h2>The advisor needs a key first</h2>
+      <p className="text-muted">
+        No API key was found for {status.provider}. Get one from the provider (Groq has a free
+        tier) and add it to backend/.env:
       </p>
-      <pre className="mb-4 rounded-lg bg-slate-900 p-4 text-xs text-slate-100">
+      <pre className="overflow-x-auto rounded-lg bg-panel p-4 text-sm">
         {'ADVISOR_PROVIDER=groq\nADVISOR_API_KEY=gsk_...'}
       </pre>
-      <p className="text-sm text-slate-600">
-        See the <strong>AI Advisor</strong> section of the README for all supported providers
-        (Groq, Gemini, Mistral, OpenRouter, Ollama, Anthropic). Restart the backend after editing.
+      <p className="text-muted">
+        Then restart the backend. The README lists every supported provider under AI Advisor.
       </p>
     </div>
   )
@@ -97,7 +103,7 @@ export default function Advisor() {
   const bottomRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+    if (messages.length > 0) bottomRef.current?.scrollIntoView({ block: 'end' })
   }, [messages])
 
   const send = async () => {
@@ -137,96 +143,94 @@ export default function Advisor() {
   }
 
   return (
-    <div className="flex h-full flex-col space-y-4">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold">Advisor</h1>
-        <div className="flex items-center gap-3 text-sm">
-          {status.data?.configured && (
-            <span className="text-slate-400">
-              {status.data.provider} · {status.data.model}
-            </span>
-          )}
-          <button
-            className="rounded-lg bg-slate-200 px-3 py-2 font-medium text-slate-700 hover:bg-slate-300 disabled:opacity-50"
-            onClick={newConversation}
-            disabled={busy || messages.length === 0}
-          >
-            ✨ New conversation
+    <div className="flex min-h-[calc(100dvh-8.5rem)] flex-col md:min-h-[calc(100dvh-4rem)]">
+      <PageHeader title="Advisor">
+        {messages.length > 0 && (
+          <button className="btn btn-plain" onClick={newConversation} disabled={busy}>
+            New conversation
           </button>
-        </div>
-      </div>
-
-      <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800">
-        ⚠️ Educational analysis, not financial advice. The AI can make mistakes — verify before acting.
-      </div>
+        )}
+      </PageHeader>
+      <ErrorText error={status.error} />
 
       {status.data && !status.data.configured ? (
         <SetupCard status={status.data} />
       ) : (
         <>
-          <div className="flex-1 space-y-4 overflow-y-auto rounded-xl bg-white p-5 shadow-sm">
+          <div className="flex-1 space-y-5 pb-6">
             {messages.length === 0 && (
-              <div className="py-16 text-center text-sm text-slate-400">
-                <div className="mb-2 text-3xl">🤖</div>
-                Ask about your finances — e.g. “How is my portfolio doing?”,
-                “Quanto ho speso in spesa il mese scorso?”, “What's moving in the market today?”
+              <div className="text-muted">
+                <p className="mb-3">Ask about your own finances, for example:</p>
+                <ul>
+                  {EXAMPLES.map((example) => (
+                    <li key={example}>
+                      <button
+                        className="row min-h-12 text-ink hover:text-muted"
+                        onClick={() => setInput(example)}
+                      >
+                        {example}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
             {messages.map((m, i) => (
-              <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+              <div key={i} className={m.role === 'user' ? 'flex justify-end' : ''}>
                 <div
-                  className={`max-w-[80%] rounded-2xl px-4 py-3 text-sm ${
+                  className={
                     m.role === 'user'
-                      ? 'bg-indigo-600 text-white'
-                      : m.error
-                        ? 'border border-red-200 bg-red-50 text-red-700'
-                        : 'bg-slate-100 text-slate-800'
-                  }`}
+                      ? 'max-w-[85%] rounded-2xl bg-raised px-4 py-3 break-words'
+                      : `max-w-2xl break-words ${m.error ? 'text-loss' : ''}`
+                  }
                 >
                   {m.tools.length > 0 && (
-                    <div className="mb-2 flex flex-wrap gap-1.5">
+                    <ul className="mb-2 text-sm text-muted">
                       {m.tools.map((tool, ti) => (
-                        <span
-                          key={ti}
-                          className="rounded-full bg-indigo-100 px-2 py-0.5 text-xs text-indigo-700"
-                        >
-                          🔍 {TOOL_LABELS[tool] ?? tool}
-                        </span>
+                        <li key={ti}>{TOOL_LABELS[tool] ?? tool}</li>
                       ))}
-                    </div>
+                    </ul>
                   )}
                   {m.content ? (
                     <Markdownish text={m.content} />
                   ) : (
-                    m.role === 'assistant' && <span className="animate-pulse text-slate-400">thinking…</span>
+                    m.role === 'assistant' && <span className="text-muted">Thinking…</span>
                   )}
                 </div>
               </div>
             ))}
-            <div ref={bottomRef} />
+            <div ref={bottomRef} className="scroll-mb-40" />
           </div>
 
-          <div className="flex gap-2">
-            <input
-              className="flex-1 rounded-lg border border-slate-300 px-4 py-3 text-sm focus:border-indigo-500 focus:outline-none"
-              placeholder="Ask about your portfolio, spending, or the market… (Enter to send)"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault()
-                  send()
-                }
-              }}
-              disabled={busy}
-            />
-            <button
-              className="rounded-lg bg-indigo-600 px-5 py-3 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
-              onClick={send}
-              disabled={busy || !input.trim()}
-            >
-              {busy ? '…' : 'Send'}
-            </button>
+          <div className="sticky bottom-[calc(4rem+env(safe-area-inset-bottom))] bg-ground pt-2 pb-3 md:bottom-0">
+            <div className="flex gap-2">
+              <input
+                aria-label="Your question"
+                className="field"
+                placeholder="Ask a question"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault()
+                    send()
+                  }
+                }}
+                disabled={busy}
+              />
+              <button
+                aria-label="Send"
+                className="btn btn-primary w-11 shrink-0 px-0"
+                onClick={send}
+                disabled={busy || !input.trim()}
+              >
+                <ArrowUp size={20} aria-hidden="true" />
+              </button>
+            </div>
+            <p className="mt-2 text-sm text-muted">
+              Not financial advice, and it can be wrong. Your question and the figures it looks up
+              go to {status.data?.provider ?? 'the AI provider'}.
+            </p>
           </div>
         </>
       )}

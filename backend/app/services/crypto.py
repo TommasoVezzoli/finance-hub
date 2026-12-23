@@ -2,17 +2,20 @@
 
 import json
 import os
-from functools import lru_cache
 
 from cryptography.fernet import Fernet
 
 from app.config import DATA_DIR, settings
+from app.services.vault import vault
 
 _KEY_FILE = DATA_DIR / ".fernet.key"
 
 
-@lru_cache(maxsize=1)
 def get_fernet() -> Fernet:
+    if key := vault.secret("fernet_key"):
+        return Fernet(key.encode())
+    if vault.enabled:
+        raise RuntimeError("Finance Hub is locked")
     if settings.fernet_key:
         return Fernet(settings.fernet_key.encode())
     if _KEY_FILE.exists():
