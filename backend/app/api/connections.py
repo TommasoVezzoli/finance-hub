@@ -13,9 +13,12 @@ from app.config import settings
 from app.db.models import Account, Connection, ConnectionStatus, Provider
 from app.db.session import get_db
 from app.services.crypto import decrypt_dict, encrypt_dict
+from app.services.savings import stop_following
 from app.services.sync import sync_all, sync_connection
 
 router = APIRouter(prefix="/api/connections", tags=["connections"])
+
+NOT_ENABLE_BANKING = {Provider.trade_republic, Provider.scalable}
 
 # The Enable Banking application registers https://localhost:3000/api/enablebanking/callback
 # (no "/connections" segment), so the consent callback also lives outside the prefix.
@@ -47,6 +50,7 @@ def delete_connection(connection_id: int, db: Session = Depends(get_db)):
     if connection is None:
         raise HTTPException(404, "Connection not found")
     for account in connection.accounts:
+        stop_following(db, account.id)
         db.delete(account)  # cascades to transactions/positions
     db.delete(connection)
     db.commit()
@@ -90,7 +94,6 @@ def start_bank_connection(payload: EBStartAuthIn, db: Session = Depends(get_db))
     """Create a pending connection and return the bank's authorization URL."""
     from app.connectors import enablebanking
 
-    state = secrets.token_urlsafe(24)
     connection = Connection(
         provider=Provider.unicredit
         if "unicredit" in payload.aspsp_name.lower()
@@ -100,18 +103,87 @@ def start_bank_connection(payload: EBStartAuthIn, db: Session = Depends(get_db))
         name=payload.aspsp_name,
         status=ConnectionStatus.pending,
         encrypted_data=encrypt_dict(
-            {"state": state, "aspsp_name": payload.aspsp_name, "country": payload.aspsp_country}
+            {"aspsp_name": payload.aspsp_name, "country": payload.aspsp_country}
         ),
     )
     db.add(connection)
     db.commit()
     try:
-        url = enablebanking.start_auth(payload.aspsp_name, payload.aspsp_country, state)
+        url = _start_consent(db, connection)
     except Exception as exc:
         db.delete(connection)
         db.commit()
         raise HTTPException(502, str(exc))
     return {"connection_id": connection.id, "authorization_url": url}
+
+
+@router.post("/{connection_id}/reconnect")
+def reconnect_bank(connection_id: int, db: Session = Depends(get_db)):
+    """Renew the bank's consent. Accounts and transactions stay, and older history is loaded."""
+    connection = db.get(Connection, connection_id)
+    if connection is None:
+        raise HTTPException(404, "Connection not found")
+    if connection.provider in NOT_ENABLE_BANKING:
+        raise HTTPException(400, "This connection does not use a bank consent")
+    try:
+        return {"authorization_url": _start_consent(db, connection)}
+    except Exception as exc:
+        raise HTTPException(502, str(exc))
+
+
+def _start_consent(db: Session, connection: Connection) -> str:
+    """The current session keeps working until the bank confirms the new one."""
+    from app.connectors import enablebanking
+
+    data = decrypt_dict(connection.encrypted_data)
+    bank = data.get("aspsp_name") or connection.name
+    country = data.get("country") or settings.enable_banking_country
+    state = secrets.token_urlsafe(24)
+    url = enablebanking.start_auth(bank, country, state)
+    connection.encrypted_data = encrypt_dict(
+        {**data, "aspsp_name": bank, "country": country, "state": state}
+    )
+    db.commit()
+    return url
+
+
+def _keep_known_accounts(connection: Connection, old: list[dict], new: list[dict]) -> None:
+    """Banks hand out new account ids with every consent: move the stored accounts over."""
+
+    def same(*fields):
+        return lambda a, b: a.get("iban") and all(a.get(f) == b.get(f) for f in ("iban", *fields))
+
+    def no_iban_but_only_one(*fields):
+        def key(a):
+            return tuple(a.get(f) for f in fields)
+
+        return lambda a, b: (
+            not (a.get("iban") and b.get("iban"))
+            and key(a) == key(b)
+            and [key(x) for x in old].count(key(a)) == 1
+            and [key(x) for x in new].count(key(b)) == 1
+        )
+
+    old, new = list(old), list(new)
+    # Strictest first, because a savings pocket can share its IBAN with the current account.
+    for is_same in (
+        same("currency", "product", "cash_account_type"),
+        same("currency"),
+        no_iban_but_only_one("currency", "product"),
+        lambda a, b: len(old) == len(new) == 1 and not (a.get("iban") and b.get("iban")),
+    ):
+        for after in list(new):
+            before = next((o for o in old if is_same(o, after)), None)
+            if before is None:
+                continue
+            old.remove(before)
+            new.remove(after)
+            after["name"] = before.get("name") or after["name"]
+            for account in connection.accounts:
+                # Also covers "<uid>:credit-line:0".
+                uid, separator, rest = (account.external_id or "").partition(":")
+                if uid and uid == before.get("uid"):
+                    account.external_id = f"{after['uid']}{separator}{rest}"
 
 
 @router.get("/enablebanking/callback")
@@ -120,18 +192,28 @@ def bank_callback(code: str | None = None, state: str | None = None, error: str 
     """Bank redirect target: exchange code for a session and activate the connection."""
     from app.connectors import enablebanking
 
-    pending = db.scalars(
-        select(Connection).where(Connection.status == ConnectionStatus.pending)
+    candidates = db.scalars(
+        select(Connection).where(
+            Connection.provider.not_in(NOT_ENABLE_BANKING),
+            Connection.encrypted_data.is_not(None),
+        )
     ).all()
     connection = next(
-        (c for c in pending if decrypt_dict(c.encrypted_data).get("state") == state), None
+        (c for c in candidates if state and decrypt_dict(c.encrypted_data).get("state") == state),
+        None,
     )
     if connection is None:
         raise HTTPException(404, "No pending connection matches this authorization")
+    previous = decrypt_dict(connection.encrypted_data)
+    previous.pop("state")  # usable once
+    reconnecting = bool(previous.get("session_id"))
+    connection.encrypted_data = encrypt_dict(previous)
+    db.commit()
     if error or not code:
-        connection.status = ConnectionStatus.error
-        connection.last_error = error or "Authorization was denied"
-        db.commit()
+        if not reconnecting:  # otherwise the old consent simply stays in use
+            connection.status = ConnectionStatus.error
+            connection.last_error = error or "Authorization was denied"
+            db.commit()
         return RedirectResponse(f"{settings.frontend_origin}/accounts?connected=error")
 
     session = enablebanking.create_session(code)
@@ -167,6 +249,8 @@ def bank_callback(code: str | None = None, state: str | None = None, error: str 
         label = bank_name
         if meta.get("product"):
             label = f"{bank_name} {meta['product']}"
+        elif meta.get("cash_account_type") == "SVGS":
+            label = f"{bank_name} savings"
         if len(accounts_meta) > 1 and meta.get("iban"):
             label = f"{label} ·{meta['iban'][-4:]}"
         meta["name"] = label
@@ -175,7 +259,8 @@ def bank_callback(code: str | None = None, state: str | None = None, error: str 
         # Typical cause on Restricted Production apps: the bank reported an account
         # whose IBAN does not exactly match one linked to the application, so Enable
         # Banking stripped it from the response.
-        connection.status = ConnectionStatus.error
+        if not reconnecting:
+            connection.status = ConnectionStatus.error
         connection.last_error = (
             "Consent succeeded but Enable Banking returned no accounts. On a Restricted "
             "Production app this usually means the IBAN linked to the application does not "
@@ -186,8 +271,15 @@ def bank_callback(code: str | None = None, state: str | None = None, error: str 
         return RedirectResponse(f"{settings.frontend_origin}/accounts?connected=noaccounts")
 
     valid_until = (session.get("access") or {}).get("valid_until")
+    _keep_known_accounts(connection, previous.get("accounts") or [], accounts_meta)
     connection.encrypted_data = encrypt_dict(
-        {"session_id": session.get("session_id"), "accounts": accounts_meta}
+        {
+            "session_id": session.get("session_id"),
+            "accounts": accounts_meta,
+            "aspsp_name": previous.get("aspsp_name") or connection.name,
+            "country": previous.get("country"),
+            "history_pending": True,  # the sync below asks for everything the bank has
+        }
     )
     connection.status = ConnectionStatus.active
     if valid_until:
@@ -202,9 +294,42 @@ def bank_callback(code: str | None = None, state: str | None = None, error: str 
     try:
         sync_connection(db, connection)
     except Exception:
-        pass  # first sync failure is surfaced via connection.last_error
+        # The reason is shown via connection.last_error.
+        return RedirectResponse(f"{settings.frontend_origin}/accounts?connected=nosync")
 
     return RedirectResponse(f"{settings.frontend_origin}/accounts?connected=ok")
+
+
+# --- Scalable Capital (official command-line program) ----------------------------------
+
+
+@router.get("/scalable/status")
+def scalable_status():
+    """What is still missing before a sync can work, with the commands to run."""
+    from app.connectors import scalable
+
+    program = scalable.program_path()
+    return {"installed": program.exists(), "program": str(program)}
+
+
+@router.post("/scalable/connect")
+def connect_scalable(db: Session = Depends(get_db)):
+    """Sync with the login already made in the terminal. Also used after logging in again."""
+    connection = db.scalars(
+        select(Connection).where(Connection.provider == Provider.scalable)
+    ).first()
+    is_new = connection is None
+    if is_new:
+        connection = Connection(provider=Provider.scalable, name="Scalable Capital")
+        db.add(connection)
+        db.commit()
+    try:
+        return {"connection_id": connection.id, "sync": sync_connection(db, connection)}
+    except Exception as exc:
+        if is_new:
+            db.delete(connection)
+            db.commit()
+        raise HTTPException(502, str(exc))
 
 
 # --- Trade Republic (unofficial API via pytr) ---------------------------------------

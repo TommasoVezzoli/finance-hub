@@ -33,6 +33,7 @@ def checking_account(db):
 def isolated_vault(tmp_path, monkeypatch):
     """Tests never see (or touch) the vault of the installation they run in."""
     monkeypatch.setattr(vault, "data_dir", tmp_path)
+    monkeypatch.setattr("app.services.crypto._KEY_FILE", tmp_path / ".fernet.key")
     monkeypatch.setattr(vault, "_secrets", None)
     monkeypatch.setattr(vault, "_sessions", {})
 

@@ -78,7 +78,7 @@ def main() -> None:
         connections = db.scalars(
             select(Connection).where(
                 Connection.status == ConnectionStatus.active,
-                Connection.provider != Provider.trade_republic,
+                Connection.provider.not_in([Provider.trade_republic, Provider.scalable]),
             )
         ).all()
         banks = [

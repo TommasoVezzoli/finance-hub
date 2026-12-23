@@ -24,6 +24,7 @@ from app.db.models import (
 from app.services import networth
 from app.services.crypto import decrypt_dict, encrypt_dict
 from app.services.ingest import ingest_transactions
+from app.services.savings import update_linked_accounts
 from app.services.transfers import flag_payments_to_self
 
 logger = logging.getLogger(__name__)
@@ -33,11 +34,15 @@ INCREMENTAL_OVERLAP_DAYS = 14
 
 
 def _build_connector(connection: Connection) -> Connector:
-    data = decrypt_dict(connection.encrypted_data)
+    data = decrypt_dict(connection.encrypted_data) if connection.encrypted_data else {}
     if connection.provider == Provider.trade_republic:
         from app.connectors.traderepublic import TradeRepublicConnector
 
         return TradeRepublicConnector(data)
+    if connection.provider == Provider.scalable:
+        from app.connectors.scalable import ScalableConnector
+
+        return ScalableConnector()
     from app.connectors.enablebanking import EnableBankingConnector
 
     data.setdefault("aspsp_name", connection.name)
@@ -61,7 +66,8 @@ def _upsert_account(db: Session, connection: Connection, data: NormalizedAccount
         )
         db.add(account)
         db.flush()
-    account.current_balance = data.balance
+    if data.balance is not None:
+        account.current_balance = data.balance
     account.last_synced_at = datetime.utcnow()
     return account
 
@@ -140,6 +146,7 @@ def sync_connection(db: Session, connection: Connection) -> dict:
         )
         stats[account.name] = {"new_transactions": len(inserted)}
     flag_payments_to_self(db, _holder_names(db))
+    update_linked_accounts(db)
 
     connection.status = ConnectionStatus.active
     connection.last_error = None

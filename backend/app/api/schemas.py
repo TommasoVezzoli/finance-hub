@@ -1,5 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -16,6 +17,18 @@ class AccountIn(BaseModel):
     start_date: date | None = Field(None, ge=date(1950, 1, 1))
     yearly_rate_pct: Decimal | None = Field(None, ge=0, lt=100)
     monthly_payment: Decimal | None = Field(None, ge=0)
+
+    # Savings that follow the transfers on a bank account (see app.services.savings).
+    linked_account_id: int | None = None
+    linked_texts: str | None = Field(None, max_length=2000)
+
+    @model_validator(mode="after")
+    def _check_link(self):
+        if (self.linked_account_id is None) != (not (self.linked_texts or "").strip()):
+            raise ValueError("Choose the bank account and the transfers to follow")
+        if self.linked_account_id is not None and self.kind != AccountKind.checking:
+            raise ValueError("Only savings accounts can follow transfers")
+        return self
 
     @model_validator(mode="after")
     def _check_schedule(self):
@@ -55,17 +68,32 @@ class AccountOut(BaseModel):
     start_date: date | None
     yearly_rate_pct: Decimal | None
     monthly_payment: Decimal | None
+    linked_account_id: int | None
     is_active: bool
     last_synced_at: datetime | None
 
 
 class CategoryOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
     id: int
     name: str
     icon: str | None
     kind: CategoryKind
+    is_custom: bool
+
+
+class CategoryIn(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    name: str = Field(min_length=1, max_length=40)
+    icon: str | None = Field(None, max_length=16)
+    kind: Literal[CategoryKind.expense, CategoryKind.income] = CategoryKind.expense
+
+
+class CategoryUpdate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    name: str = Field(min_length=1, max_length=40)
+    icon: str | None = Field(None, max_length=16)
 
 
 class TransactionOut(BaseModel):

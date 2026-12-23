@@ -30,6 +30,9 @@ from app.services.vault import vault
 
 logger = logging.getLogger(__name__)
 
+RECENT_DAYS = 89  # what banks still answer long after the consent
+PAGE_CAP = 200
+
 API_BASE = "https://api.enablebanking.com"
 CONSENT_DAYS = 90  # PSD2 standard consent validity
 
@@ -125,16 +128,23 @@ class EnableBankingConnector(Connector):
             raise ConsentExpiredError("No active Enable Banking session; reconnect the bank")
 
     def fetch(self, since: date | None = None) -> SyncResult:
-        since = since or (date.today() - timedelta(days=89))
+        since = since or (date.today() - timedelta(days=RECENT_DAYS))
+        # Set when you have just approved access: many banks hand out more than 90 days
+        # only during the first hour or so.
+        full_history = bool(self.data.get("history_pending"))
         results: list[NormalizedAccount] = []
-        learned_holder = False
+        data_changed = False
         with _client() as client:
             for acc in self.accounts:
                 uid = acc["uid"]
                 if "holder" not in acc:  # connected before holder names were stored
-                    learned_holder |= self._add_holder(client, acc)
+                    data_changed |= self._add_holder(client, acc)
                 balance, extra_negative = self._fetch_balances(client, uid)
-                transactions = self._fetch_transactions(client, uid, since)
+                transactions = (
+                    self._fetch_full_history(client, uid, since)
+                    if full_history
+                    else self._fetch_transactions(client, uid, since)
+                )
                 results.append(
                     NormalizedAccount(
                         external_id=uid,
@@ -158,9 +168,10 @@ class EnableBankingConnector(Connector):
                             balance=abs(owed),
                         )
                     )
-        return SyncResult(
-            accounts=results, connection_data=self.data if learned_holder else None
-        )
+        if full_history:
+            del self.data["history_pending"]
+            data_changed = True
+        return SyncResult(accounts=results, connection_data=self.data if data_changed else None)
 
     @staticmethod
     def _add_holder(client: httpx.Client, acc: dict) -> bool:
@@ -197,13 +208,27 @@ class EnableBankingConnector(Connector):
         ]
         return primary, extra_negative
 
-    def _fetch_transactions(
+    def _fetch_full_history(
         self, client: httpx.Client, uid: str, since: date
     ) -> list[NormalizedTransaction]:
+        """Everything the bank is willing to share, or at least the recent part."""
+        try:
+            return self._fetch_transactions(client, uid, None)
+        except RateLimitedError:
+            raise  # asking again would not help; the next sync tries the full history again
+        except (ConnectorError, httpx.HTTPError) as exc:
+            logger.warning("full history not available (%s), fetching recent transactions",
+                           type(exc).__name__)
+            return self._fetch_transactions(client, uid, since)
+
+    def _fetch_transactions(
+        self, client: httpx.Client, uid: str, since: date | None
+    ) -> list[NormalizedTransaction]:
+        """Transactions since a day, or the longest history the bank offers for None."""
         items: list[NormalizedTransaction] = []
         continuation: str | None = None
-        for _ in range(20):  # hard page cap
-            params: dict = {"date_from": since.isoformat()}
+        for _ in range(PAGE_CAP):
+            params: dict = {"date_from": since.isoformat()} if since else {"strategy": "longest"}
             if continuation:
                 params["continuation_key"] = continuation
             resp = client.get(f"/accounts/{uid}/transactions", params=params)

@@ -41,7 +41,7 @@ export default function Dashboard() {
   const spending = useQuery({
     queryKey: ['spending', month],
     queryFn: () =>
-      get<{ category: string; total: number; count: number }[]>(
+      get<{ category: string; icon: string | null; total: number; count: number }[]>(
         `/api/dashboard/spending?month=${month}`,
       ),
   })
@@ -117,7 +117,7 @@ export default function Dashboard() {
                 rows={spending.data.map((c) => ({
                   key: c.category,
                   label: c.category,
-                  icon: c.category,
+                  category: { name: c.category, icon: c.icon },
                   value: c.total,
                 }))}
               />

@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronRight, Plus, RefreshCw } from 'lucide-react'
+import { Check, ChevronRight, Copy, Plus, RefreshCw } from 'lucide-react'
 import {
   del,
   eur,
@@ -14,6 +15,7 @@ import {
   type Connection,
   type Summary,
 } from '../api'
+import { FollowTransfers, type SavingsChoice } from '../savings'
 import { DeleteButton, Dialog, ErrorText, Field, PageHeader } from '../ui'
 
 export default function Accounts() {
@@ -26,6 +28,7 @@ export default function Accounts() {
     queryClient.invalidateQueries({ queryKey: ['transactions'] })
     queryClient.invalidateQueries({ queryKey: ['monthly'] })
     queryClient.invalidateQueries({ queryKey: ['spending'] })
+    queryClient.invalidateQueries({ queryKey: ['positions'] })
   }
 
   const accounts = useQuery({ queryKey: ['accounts'], queryFn: () => get<Account[]>('/api/accounts') })
@@ -57,6 +60,8 @@ export default function Accounts() {
       </PageHeader>
       <ErrorText error={accounts.error ?? connections.error ?? syncAll.error} />
 
+      <BankResult />
+
       <div className="space-y-12">
         <OwnAndOwe accounts={accounts.data} onChange={invalidate} />
         <Connections connections={connections.data} onChange={invalidate} />
@@ -64,6 +69,35 @@ export default function Accounts() {
     </div>
   )
 }
+
+/** What came of the visit to the bank's page, which leads back to /accounts?connected=... */
+const BANK_RESULTS: Record<string, string> = {
+  ok: 'Your bank is connected. How far back the transactions go depends on the bank.',
+  nosync:
+    'The bank gave access, but loading the transactions did not work. Open the connection below for the reason.',
+  noaccounts:
+    'The bank gave access but shared no account. Open the connection below for the reason.',
+  error: 'The bank did not give access, so nothing has changed. You can try again.',
+}
+
+function BankResult() {
+  const [params, setParams] = useSearchParams()
+  const text = BANK_RESULTS[params.get('connected') ?? '']
+  if (!text) return null
+  return (
+    <div
+      role="status"
+      className="mb-8 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-panel py-3 pr-2 pl-4"
+    >
+      <p className="min-w-0 flex-1 basis-64">{text}</p>
+      <button type="button" className="btn btn-plain" onClick={() => setParams({}, { replace: true })}>
+        Close
+      </button>
+    </div>
+  )
+}
+
+const BROKERS = ['scalable', 'trade_republic']
 
 const STATUS: Record<string, { label: string; color: string }> = {
   active: { label: 'Connected', color: 'bg-gain' },
@@ -79,13 +113,21 @@ function Connections({
   connections: Connection[] | undefined
   onChange: () => void
 }) {
-  const [adding, setAdding] = useState<'bank' | 'trade_republic' | null>(null)
+  const [adding, setAdding] = useState<'bank' | 'trade_republic' | 'scalable' | null>(null)
   const [openId, setOpenId] = useState<number | null>(null)
   const open = connections?.find((c) => c.id === openId)
+  const needsScalableLogin = open?.provider === 'scalable' && open.status === 'expired'
 
   const syncOne = useMutation({
     mutationFn: (id: number) => post(`/api/connections/${id}/sync`),
     onSettled: onChange,
+  })
+  const reconnect = useMutation({
+    mutationFn: (id: number) =>
+      post<{ authorization_url: string }>(`/api/connections/${id}/reconnect`),
+    onSuccess: (data) => {
+      window.location.href = data.authorization_url // off to the bank's consent page
+    },
   })
   const remove = useMutation({
     mutationFn: (id: number) => del(`/api/connections/${id}`),
@@ -106,6 +148,7 @@ function Connections({
             className="row min-h-16"
             onClick={() => {
               syncOne.reset()
+              reconnect.reset()
               remove.reset()
               setOpenId(c.id)
             }}
@@ -130,6 +173,9 @@ function Connections({
         <button className="btn btn-plain" onClick={() => setAdding('bank')}>
           Connect a bank
         </button>
+        <button className="btn btn-plain" onClick={() => setAdding('scalable')}>
+          Connect Scalable Capital
+        </button>
         <button className="btn btn-plain" onClick={() => setAdding('trade_republic')}>
           Pair Trade Republic
         </button>
@@ -138,7 +184,7 @@ function Connections({
       {open && (
         <Dialog title={open.name} onClose={() => setOpenId(null)}>
           <div className="space-y-4">
-            {open.last_error && <p className="text-sm break-words text-loss">{open.last_error}</p>}
+            {open.last_error && !needsScalableLogin && !syncOne.error && <p className="text-sm break-words text-loss">{open.last_error}</p>}
             <dl>
               <div className="flex justify-between gap-6 border-b border-line py-3">
                 <dt className="text-muted">Accounts</dt>
@@ -153,7 +199,10 @@ function Connections({
                 </div>
               )}
             </dl>
-            <ErrorText error={syncOne.error ?? remove.error} />
+            {needsScalableLogin && (
+              <ScalableLogin text="Log in again in a terminal, then sync." />
+            )}
+            <ErrorText error={syncOne.error ?? reconnect.error ?? remove.error} />
             <button
               className="btn btn-primary w-full"
               disabled={syncOne.isPending}
@@ -161,6 +210,21 @@ function Connections({
             >
               {syncOne.isPending ? 'Syncing…' : 'Sync now'}
             </button>
+            {!BROKERS.includes(open.provider) && (
+              <div>
+                <button
+                  className="btn btn-plain w-full"
+                  disabled={reconnect.isPending}
+                  onClick={() => reconnect.mutate(open.id)}
+                >
+                  {reconnect.isPending ? 'Opening your bank…' : 'Reconnect'}
+                </button>
+                <p className="mt-2 text-sm text-muted">
+                  Renews the access and loads everything your bank shares, often a year or more.
+                  Your categories and changes stay.
+                </p>
+              </div>
+            )}
             <DeleteButton
               label="Remove connection"
               warning={`This deletes ${open.name}, its accounts and all their transactions from Finance Hub. Your bank is not affected.`}
@@ -171,6 +235,15 @@ function Connections({
         </Dialog>
       )}
       {adding === 'bank' && <BankPickerDialog onClose={() => setAdding(null)} />}
+      {adding === 'scalable' && (
+        <ScalableDialog
+          onClose={() => setAdding(null)}
+          onConnected={() => {
+            setAdding(null)
+            onChange()
+          }}
+        />
+      )}
       {adding === 'trade_republic' && (
         <TRPairingDialog
           onClose={() => {
@@ -245,6 +318,107 @@ function BankPickerDialog({ onClose }: { onClose: () => void }) {
           <ErrorText error={connect.error} />
         </>
       )}
+    </Dialog>
+  )
+}
+
+function Command({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <div className="flex items-start gap-2 rounded-lg bg-ground p-3">
+      <code className="min-w-0 flex-1 text-sm break-all">{text}</code>
+      <button
+        type="button"
+        aria-label={copied ? 'Copied' : 'Copy command'}
+        className="-my-1 flex size-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-ink"
+        onClick={() => navigator.clipboard.writeText(text).then(() => setCopied(true))}
+      >
+        {copied ? <Check size={17} /> : <Copy size={17} />}
+      </button>
+    </div>
+  )
+}
+
+const useScalableStatus = () =>
+  useQuery({
+    queryKey: ['scalable-status'],
+    queryFn: () =>
+      get<{ installed: boolean; program: string }>('/api/connections/scalable/status'),
+  })
+
+function ScalableLogin({ text }: { text: string }) {
+  const status = useScalableStatus()
+  return (
+    <div className="space-y-2">
+      <p>{text}</p>
+      {status.data && <Command text={`& "${status.data.program}" login --local-read-only`} />}
+      <p className="text-sm text-muted">
+        It opens your browser, and you approve in the Scalable app. Scalable ends this login after a
+        week at most.
+      </p>
+    </div>
+  )
+}
+
+function ScalableDialog({
+  onClose,
+  onConnected,
+}: {
+  onClose: () => void
+  onConnected: () => void
+}) {
+  const status = useScalableStatus()
+  const connect = useMutation({
+    mutationFn: () => post('/api/connections/scalable/connect'),
+    onSuccess: onConnected,
+  })
+
+  return (
+    <Dialog title="Connect Scalable Capital" onClose={onClose}>
+      <div className="space-y-5">
+        <p className="text-sm text-muted">
+          This uses Scalable’s own program and only reads your holdings, cash and overnight savings. Finance Hub never
+          sees your login.
+        </p>
+        <ol className="list-decimal space-y-5 pl-5 marker:text-muted">
+          <li>
+            On Scalable’s website, open Profile, then Security, and turn on Agentic Investing.
+          </li>
+          <li>
+            {status.data?.installed ? (
+              'Scalable’s program is installed.'
+            ) : (
+              <div className="space-y-2">
+                <p>
+                  Download{' '}
+                  <a
+                    className="underline underline-offset-4"
+                    href="https://github.com/ScalableCapital/scalable-cli/releases"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Scalable’s program
+                  </a>
+                  , unzip it, and put scalable-cli.exe here:
+                </p>
+                {status.data && <Command text={status.data.program} />}
+              </div>
+            )}
+          </li>
+          <li>
+            <ScalableLogin text="Log in with this command in a terminal." />
+          </li>
+        </ol>
+        <ErrorText error={status.error ?? connect.error} />
+        <button
+          type="button"
+          className="btn btn-primary w-full"
+          disabled={connect.isPending}
+          onClick={() => connect.mutate()}
+        >
+          {connect.isPending ? 'Loading your holdings…' : 'I have logged in, connect'}
+        </button>
+      </div>
     </Dialog>
   )
 }
@@ -338,13 +512,14 @@ function TRPairingDialog({ onClose }: { onClose: () => void }) {
   )
 }
 
-type EntryType = 'cash' | 'liability' | 'asset' | 'checking' | 'wallet' | 'card' | 'investment'
+type EntryType = 'cash' | 'savings' | 'liability' | 'asset' | 'checking' | 'wallet' | 'card' | 'investment'
 
 const ENTRY_TYPES: { value: EntryType; label: string; amount: string; example: string }[] = [
   { value: 'cash', label: 'Cash', amount: 'Amount (€)', example: 'Cash at home' },
+  { value: 'savings', label: 'Savings', amount: 'Balance now (€)', example: 'Revolut savings' },
   { value: 'liability', label: 'Debt', amount: 'Amount owed (€)', example: 'Student loan' },
   { value: 'asset', label: 'Belonging', amount: 'Value (€)', example: 'Car' },
-  { value: 'checking', label: 'Bank account', amount: 'Balance (€)', example: 'Savings account' },
+  { value: 'checking', label: 'Bank account', amount: 'Balance (€)', example: 'Joint account' },
   { value: 'wallet', label: 'Online wallet', amount: 'Balance (€)', example: 'PayPal' },
   { value: 'card', label: 'Card', amount: 'Balance (€)', example: 'Credit card' },
   { value: 'investment', label: 'Investment', amount: 'Balance (€)', example: 'Scalable Capital' },
@@ -353,7 +528,10 @@ const ENTRY_TYPES: { value: EntryType; label: string; amount: string; example: s
 // Local calendar day; toISOString() would give yesterday shortly after midnight.
 const today = () => new Date().toLocaleDateString('sv-SE')
 
-function AddEntryForm({ onAdded }: { onAdded: () => void }) {
+// Kinds the backend does not tell apart.
+const KIND_OF: Partial<Record<EntryType, Account['kind']>> = { cash: 'wallet', savings: 'checking' }
+
+function AddEntryForm({ accounts, onAdded }: { accounts: Account[]; onAdded: () => void }) {
   const [type, setType] = useState<EntryType>('cash')
   const [name, setName] = useState('')
   const [amount, setAmount] = useState('')
@@ -361,6 +539,7 @@ function AddEntryForm({ onAdded }: { onAdded: () => void }) {
   const [startDate, setStartDate] = useState(today())
   const [rate, setRate] = useState('')
   const [payment, setPayment] = useState('')
+  const [link, setLink] = useState<SavingsChoice>(null)
 
   const entry = ENTRY_TYPES.find((t) => t.value === type)!
   const isDebt = type === 'liability'
@@ -374,19 +553,21 @@ function AddEntryForm({ onAdded }: { onAdded: () => void }) {
   const valid =
     name.trim() !== '' &&
     parsed.amount !== null &&
+    link !== 'incomplete' &&
     (!scheduled || (startDate !== '' && parsed.rate !== null && parsed.payment !== null))
 
   const create = useMutation({
     mutationFn: () =>
       post('/api/accounts', {
         name: name.trim(),
-        kind: type === 'cash' ? 'wallet' : type,
+        kind: KIND_OF[type] ?? type,
         current_balance: parsed.amount,
         ...(scheduled && {
           start_date: startDate,
           yearly_rate_pct: parsed.rate,
           ...(isDebt && { monthly_payment: parsed.payment }),
         }),
+        ...(link !== 'incomplete' && link),
       }),
     onSuccess: onAdded,
   })
@@ -406,6 +587,7 @@ function AddEntryForm({ onAdded }: { onAdded: () => void }) {
           onChange={(e) => {
             setType(e.target.value as EntryType)
             setChanges(false)
+            setLink(null)
           }}
         >
           {ENTRY_TYPES.map((t) => (
@@ -437,6 +619,8 @@ function AddEntryForm({ onAdded }: { onAdded: () => void }) {
           onChange={(e) => setAmount(e.target.value)}
         />
       </Field>
+
+      {type === 'savings' && <FollowTransfers accounts={accounts} onChange={setLink} />}
 
       {canChange && (
         <label className="flex items-start gap-3">
@@ -561,7 +745,9 @@ function OwnAndOwe({
                     <span className="block truncate font-medium">{a.name}</span>
                     <span className="block text-sm text-muted">
                       {scheduleNote(a) ??
-                        `${KIND_LABELS[a.kind]}${a.connection_id !== null ? ', updates by itself' : ''}`}
+                        (a.linked_account_id != null
+                          ? 'Savings, follows your transfers'
+                          : `${KIND_LABELS[a.kind]}${a.connection_id !== null ? ', updates by itself' : ''}`)}
                     </span>
                   </span>
                   <span
@@ -585,6 +771,7 @@ function OwnAndOwe({
       {adding && (
         <Dialog title="Add something you own or owe" onClose={() => setAdding(false)}>
           <AddEntryForm
+            accounts={accounts ?? []}
             onAdded={() => {
               setAdding(false)
               onChange()
@@ -683,6 +870,12 @@ function EditDialog({
         {account.start_date && (
           <p className="text-sm text-muted">
             {scheduleNote(account)}. A new amount restarts this from today.
+          </p>
+        )}
+        {account.linked_account_id != null && (
+          <p className="text-sm text-muted">
+            This follows the transfers on your bank account. Interest is not seen there, so enter
+            the balance your bank shows from time to time.
           </p>
         )}
         {!manual && (

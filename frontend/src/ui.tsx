@@ -1,27 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import {
-  ArrowLeftRight,
-  Banknote,
-  Briefcase,
-  ChevronLeft,
-  ChevronRight,
-  Coins,
-  HeartPulse,
-  House,
-  Lightbulb,
-  Plane,
-  Receipt,
-  Repeat,
-  ShoppingBag,
-  ShoppingBasket,
-  Tag,
-  TrainFront,
-  TrendingUp,
-  Utensils,
-  X,
-  type LucideIcon,
-} from 'lucide-react'
+import { ChevronLeft, ChevronRight, Tag, X } from 'lucide-react'
 import { eur } from './api'
+import { CATEGORY_ICONS, OWN_ICONS } from './icons'
 
 export function Mark({ size = 28 }: { size?: number }) {
   return (
@@ -206,26 +186,8 @@ export function Dialog({
   )
 }
 
-const CATEGORY_ICONS: Record<string, LucideIcon> = {
-  Groceries: ShoppingBasket,
-  Dining: Utensils,
-  Transport: TrainFront,
-  Housing: House,
-  Utilities: Lightbulb,
-  Subscriptions: Repeat,
-  Health: HeartPulse,
-  Travel: Plane,
-  Shopping: ShoppingBag,
-  'Cash Withdrawal': Banknote,
-  Fees: Receipt,
-  Salary: Briefcase,
-  'Other Income': Coins,
-  'Internal Transfer': ArrowLeftRight,
-  Investments: TrendingUp,
-}
-
-export function CategoryIcon({ name }: { name: string | undefined }) {
-  const Icon = (name && CATEGORY_ICONS[name]) || Tag
+export function CategoryIcon({ name, icon }: { name?: string; icon?: string | null }) {
+  const Icon = (icon && OWN_ICONS[icon]?.Icon) || (name && CATEGORY_ICONS[name]) || Tag
   return (
     <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-panel text-muted">
       <Icon size={18} aria-hidden="true" />
@@ -237,14 +199,20 @@ export function CategoryIcon({ name }: { name: string | undefined }) {
 export function BarList({
   rows,
 }: {
-  rows: { key: string; label: string; icon?: string; value: number; note?: string }[]
+  rows: {
+    key: string
+    label: string
+    category?: { name: string; icon: string | null }
+    value: number
+    note?: string
+  }[]
 }) {
   const largest = Math.max(...rows.map((r) => r.value), 0)
   return (
     <ul className="space-y-4">
       {rows.map((r) => (
         <li key={r.key} className="flex items-center gap-3">
-          {r.icon !== undefined && <CategoryIcon name={r.icon} />}
+          {r.category && <CategoryIcon {...r.category} />}
           <div className="min-w-0 flex-1">
             <div className="mb-1.5 flex items-baseline justify-between gap-3">
               <span className="truncate">{r.label}</span>

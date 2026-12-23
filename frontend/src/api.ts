@@ -56,6 +56,7 @@ export interface Account {
   start_date: string | null
   yearly_rate_pct: string | null
   monthly_payment: string | null
+  linked_account_id: number | null
   is_active: boolean
   last_synced_at: string | null
 }
@@ -65,6 +66,7 @@ export interface Category {
   name: string
   icon: string | null
   kind: 'expense' | 'income' | 'transfer'
+  is_custom: boolean
 }
 
 export interface Transaction {

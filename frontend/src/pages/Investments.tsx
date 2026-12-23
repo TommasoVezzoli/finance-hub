@@ -113,7 +113,7 @@ export default function Investments() {
       ) : (
         positions.data && (
           <p className="mt-10 border-y border-line py-10 text-muted">
-            No holdings yet. Pair Trade Republic under Accounts to see them here.
+            No shares or funds yet. Connect Scalable Capital or Trade Republic under Accounts to see them here. Savings accounts are listed under Accounts.
           </p>
         )
       )}

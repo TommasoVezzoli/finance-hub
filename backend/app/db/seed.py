@@ -156,6 +156,9 @@ BUILTIN_PRIORITY = 200
 SPECIFIC_PATTERNS = {"uber eats"}
 
 
+BUILTIN_CATEGORIES = {name for name, _, _ in DEFAULT_CATEGORIES}
+
+
 def seed_defaults(db: Session) -> None:
     existing = {c.name: c for c in db.scalars(select(Category)).all()}
     for name, icon, kind in DEFAULT_CATEGORIES:

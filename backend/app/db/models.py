@@ -27,6 +27,7 @@ class Provider(str, enum.Enum):
     unicredit = "unicredit"
     hype = "hype"
     trade_republic = "trade_republic"
+    scalable = "scalable"
     paypal = "paypal"
     enablebanking = "enablebanking"
     manual = "manual"
@@ -90,6 +91,13 @@ class Account(Base):
     start_date: Mapped[date | None] = mapped_column(Date)
     yearly_rate_pct: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     monthly_payment: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    # Savings the bank does not share: follow the transfers seen on another account whose
+    # text starts with one of linked_texts (one per line). See app.services.savings.
+    linked_account_id: Mapped[int | None] = mapped_column()
+    linked_texts: Mapped[str | None] = mapped_column(Text)
+    linked_base: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    linked_date: Mapped[date | None] = mapped_column(Date)
+    linked_after_tx: Mapped[int | None] = mapped_column()
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 

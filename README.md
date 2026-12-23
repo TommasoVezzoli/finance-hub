@@ -1,6 +1,6 @@
 # Personal Finance Hub
 
-Self-hosted dashboard that aggregates UniCredit, Hype, Trade Republic and PayPal into one place:
+Self-hosted dashboard that aggregates your banks, Trade Republic, Scalable Capital and PayPal into one place:
 net worth (cash + investments + belongings − debts), categorized spending, and a live investments view.
 All data stays on your machine; credentials are encrypted at rest.
 
@@ -13,6 +13,7 @@ All data stays on your machine; credentials are encrypted at rest.
 - **Integrations**
   - UniCredit / Hype → [Enable Banking](https://enablebanking.com) (PSD2, free for personal use)
   - Trade Republic → unofficial [pytr](https://github.com/pytr-org/pytr) API (read-only) + CSV fallback
+  - Scalable Capital → its official [command-line program](https://github.com/ScalableCapital/scalable-cli) (read-only)
   - PayPal → CSV import (activity export)
   - Live prices → Yahoo Finance (yfinance), ISIN→ticker resolved automatically
 
@@ -53,8 +54,12 @@ Or with Docker: `docker compose up --build` → app at http://localhost:8080.
    `backend/data/certs/` (generate trusted localhost certs with
    [mkcert](https://github.com/FiloSottile/mkcert): `mkcert localhost 127.0.0.1 ::1`).
 4. In the app: **Accounts → Connect a bank**, pick UniCredit or HYPE (both covered), approve
-   in the bank's page/app. Consent lasts ~90 days; the Accounts page shows expiry and lets you
-   reconnect.
+   in the bank's page/app. Consent lasts ~90 days; the Accounts page shows expiry.
+
+Right after you approve, the app loads the longest history the bank shares, often a year or more.
+Later syncs only ask for recent days, because most banks then stop at 90 days. For connections made
+before this existed, and whenever the consent expires, open the connection and press **Reconnect**:
+accounts, categories and edits stay.
 
 As a fallback (e.g. consent expired while travelling), export *Lista movimenti* from the Hype app
 and use **Import → Hype**.
@@ -64,6 +69,26 @@ and use **Import → Hype**.
 unofficial API (same protocol as the TR web app), read-only; credentials are stored
 Fernet-encrypted in the local database. If TR changes the protocol, fall back to
 **Import → Trade Republic** with a pytr/app CSV export.
+
+### Scalable Capital
+1. On Scalable's website, turn on **Profile → Security → Agentic Investing**.
+2. Download the program from
+   [Scalable's releases](https://github.com/ScalableCapital/scalable-cli/releases), check it against
+   the published checksum, and put `scalable-cli.exe` in `backend/data/scalable-cli/` (or set
+   `SCALABLE_CLI_PATH`).
+3. Log in from a terminal with `scalable-cli.exe login --local-read-only`, then use
+   **Accounts → Connect Scalable Capital**.
+
+The app only runs the commands that show broker holdings, cash and overnight savings. Managed (Wealth)
+portfolios, fixed-term and retirement accounts are not covered; `python -m scripts.check_scalable`
+shows which products you have, without amounts. The login stays with
+Scalable's program and ends after 7 days, or 24 hours without a request; then log in again.
+Buy and sell transactions are not imported.
+
+### Savings your bank does not share
+Revolut, for example, usually shares only the current account. Under **Accounts → Add → Savings**, enter the
+balance once and choose the transfers that go there: the balance then follows them, and they no
+longer count as spending. Interest is not seen, so correct the amount from time to time.
 
 ### PayPal
 Create a manual "PayPal" wallet account, then download Activity → CSV from PayPal and use
@@ -75,7 +100,7 @@ Create a manual "PayPal" wallet account, then download Activity → CSV from Pay
   account+date+amount+description+occurrence) — re-importing files or overlapping API syncs never
   duplicates data.
 - **Categorization**: a rules engine (seeded with common Italian merchants) auto-categorizes on
-  ingest; create your own rules from any transaction ("+ rule"), applied retroactively.
+  ingest; add your own categories under **Transactions → Categories** and create rules from any transaction ("+ rule"), applied retroactively.
 - **Net worth**: cash + investments + belongings − debts. Belongings can lose a yearly percentage
   of their value, debts can shrink with a monthly payment; both are estimates you can correct.
 - **Income and spending** leave out transfers between your own accounts: opposite-amount pairs
@@ -144,7 +169,7 @@ Notes:
 - Requests from other websites and unknown host names are refused.
 - None of this protects against someone who controls the computer while the app is unlocked.
 - `backend/data/` and `.env` are gitignored; nothing leaves your machine except calls to
-  Enable Banking, Trade Republic and Yahoo Finance.
+  Enable Banking, Trade Republic, Scalable Capital and Yahoo Finance.
 - The Trade Republic integration is unofficial — use at your own risk; it only reads data.
 
 ## Licence

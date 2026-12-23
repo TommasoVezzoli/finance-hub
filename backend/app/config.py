@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     enable_banking_redirect_url: str = "https://localhost:3000/api/enablebanking/callback"
     enable_banking_country: str = "IT"
 
+    # Scalable Capital's official program (https://github.com/ScalableCapital/scalable-cli).
+    scalable_cli_path: str = "data/scalable-cli/scalable-cli.exe"
+
     frontend_origin: str = "http://localhost:5173"
 
     # AI advisor LLM provider: groq | gemini | mistral | openrouter | ollama | anthropic.

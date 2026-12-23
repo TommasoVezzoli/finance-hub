@@ -20,7 +20,7 @@ class NormalizedAccount:
     name: str
     kind: AccountKind
     currency: str
-    balance: Decimal
+    balance: Decimal | None  # None: unknown right now, keep the last one
     transactions: list[NormalizedTransaction] = field(default_factory=list)
     positions: list["NormalizedPosition"] = field(default_factory=list)
 

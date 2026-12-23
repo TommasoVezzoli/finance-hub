@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Search } from 'lucide-react'
+import { CategoriesDialog, CategoryDialog } from '../categories'
 import {
   eur,
   eurSigned,
@@ -23,6 +24,7 @@ import {
 } from '../ui'
 
 const PAGE_SIZE = 50
+const NEW_CATEGORY = 'new'
 
 type CountsAs = 'counted' | 'transfer' | 'excluded'
 
@@ -69,6 +71,8 @@ export default function Transactions() {
   const [openTx, setOpenTx] = useState<Transaction | null>(null)
   const [ruleFor, setRuleFor] = useState<Transaction | null>(null)
   const [offer, setOffer] = useState<MerchantOffer | null>(null)
+  const [managing, setManaging] = useState(false)
+  const [newCategoryFor, setNewCategoryFor] = useState<Transaction | null>(null)
 
   const accounts = useQuery({ queryKey: ['accounts'], queryFn: () => get<Account[]>('/api/accounts') })
   const categories = useQuery({ queryKey: ['categories'], queryFn: () => get<Category[]>('/api/categories') })
@@ -111,15 +115,13 @@ export default function Transactions() {
 
   // Labelling a payment for the first time offers to cover the whole merchant.
   // Outgoing only: on incoming money the counterparty may be you, not the sender.
-  const chooseCategory = (tx: Transaction, categoryId: number | null) => {
-    update.mutate({ id: tx.id, changes: { category_id: categoryId } })
+  const chooseCategory = (tx: Transaction, category: Category | null) => {
+    update.mutate({ id: tx.id, changes: { category_id: category?.id ?? null } })
     const merchant = tx.counterparty?.trim()
-    if (!categoryId || tx.category_id !== null || !merchant || Number(tx.amount) >= 0) return
-    const category = categories.data?.find((c) => c.id === categoryId)?.name
-    if (!category) return
+    if (!category || tx.category_id !== null || !merchant || Number(tx.amount) >= 0) return
     setOpenTx(null)
     createRule.reset()
-    setOffer({ merchant, categoryId, category })
+    setOffer({ merchant, categoryId: category.id, category: category.name })
   }
 
   // Transfer categories (Internal Transfer, Investments) are never counted either.
@@ -148,7 +150,15 @@ export default function Transactions() {
       aria-label={id ? undefined : `Category of ${tx.description}`}
       className={className}
       value={tx.category_id ?? ''}
-      onChange={(e) => chooseCategory(tx, e.target.value ? Number(e.target.value) : null)}
+      onChange={(e) => {
+        if (e.target.value === NEW_CATEGORY) {
+          setOpenTx(null)
+          setNewCategoryFor(tx)
+          return
+        }
+        const id = Number(e.target.value)
+        chooseCategory(tx, categories.data?.find((c) => c.id === id) ?? null)
+      }}
     >
       <option value="">Uncategorized</option>
       {categories.data?.map((c) => (
@@ -156,13 +166,17 @@ export default function Transactions() {
           {c.name}
         </option>
       ))}
+      <option value={NEW_CATEGORY}>New category…</option>
     </select>
   )
 
   return (
     <div>
       <PageHeader title="Transactions">
-        <span className="text-sm text-muted">{total.toLocaleString('it-IT')} in total</span>
+        <span className="mr-2 text-sm text-muted">{total.toLocaleString('it-IT')} in total</span>
+        <button type="button" className="btn btn-plain" onClick={() => setManaging(true)}>
+          Categories
+        </button>
       </PageHeader>
 
       <div className="mb-3 flex flex-col gap-3 md:flex-row">
@@ -231,7 +245,7 @@ export default function Transactions() {
                   key={t.id}
                   className="relative flex min-h-16 items-center gap-3 border-b border-line py-2"
                 >
-                  <CategoryIcon name={categoryOf(t)?.name} />
+                  <CategoryIcon name={categoryOf(t)?.name} icon={categoryOf(t)?.icon} />
                   {/* The button's ::after covers the row, so all of it can be tapped. */}
                   <button
                     type="button"
@@ -339,6 +353,19 @@ export default function Transactions() {
             </button>
           </div>
         </Dialog>
+      )}
+
+      {managing && (
+        <CategoriesDialog categories={categories.data ?? []} onClose={() => setManaging(false)} />
+      )}
+      {newCategoryFor && (
+        <CategoryDialog
+          onClose={() => setNewCategoryFor(null)}
+          onSaved={(category) => {
+            setNewCategoryFor(null)
+            chooseCategory(newCategoryFor, category)
+          }}
+        />
       )}
 
       {offer && (
