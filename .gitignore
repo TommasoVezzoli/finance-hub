@@ -6,3 +6,4 @@ dist/
 backend/.env
 backend/data/
 .pytest_cache/
+CLAUDE.md
