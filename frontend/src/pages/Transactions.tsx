@@ -1,7 +1,10 @@
 import { useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Search } from 'lucide-react'
 import {
   eur,
+  eurSigned,
+  formatDay,
   get,
   patch,
   post,
@@ -9,6 +12,15 @@ import {
   type Category,
   type Transaction,
 } from '../api'
+import {
+  CategoryIcon,
+  Dialog,
+  ErrorText,
+  Field,
+  PageHeader,
+  Segmented,
+  Stepper,
+} from '../ui'
 
 const PAGE_SIZE = 50
 
@@ -20,14 +32,43 @@ const COUNTS_AS_CHANGES: Record<CountsAs, Partial<Transaction>> = {
   excluded: { excluded_from_analytics: true },
 }
 
+const COUNTS_AS_OPTIONS: { value: CountsAs; label: string }[] = [
+  { value: 'counted', label: 'Counted' },
+  { value: 'transfer', label: 'Own transfer' },
+  { value: 'excluded', label: 'Excluded' },
+]
+
+type Show = 'all' | 'uncategorized' | 'not_counted'
+
+const SHOW_OPTIONS: { value: Show; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'uncategorized', label: 'Uncategorized' },
+  { value: 'not_counted', label: 'Not counted' },
+]
+
+interface MerchantOffer {
+  merchant: string
+  categoryId: number
+  category: string
+}
+
+function groupByDay(items: Transaction[]) {
+  const days = new Map<string, Transaction[]>()
+  for (const tx of items) {
+    days.set(tx.booking_date, [...(days.get(tx.booking_date) ?? []), tx])
+  }
+  return [...days]
+}
+
 export default function Transactions() {
   const queryClient = useQueryClient()
   const [page, setPage] = useState(0)
   const [search, setSearch] = useState('')
   const [accountId, setAccountId] = useState('')
-  const [onlyUncategorized, setOnlyUncategorized] = useState(false)
-  const [onlyNotCounted, setOnlyNotCounted] = useState(false)
+  const [show, setShow] = useState<Show>('all')
+  const [openTx, setOpenTx] = useState<Transaction | null>(null)
   const [ruleFor, setRuleFor] = useState<Transaction | null>(null)
+  const [offer, setOffer] = useState<MerchantOffer | null>(null)
 
   const accounts = useQuery({ queryKey: ['accounts'], queryFn: () => get<Account[]>('/api/accounts') })
   const categories = useQuery({ queryKey: ['categories'], queryFn: () => get<Category[]>('/api/categories') })
@@ -35,12 +76,12 @@ export default function Transactions() {
   const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(page * PAGE_SIZE) })
   if (search) params.set('search', search)
   if (accountId) params.set('account_id', accountId)
-  if (onlyUncategorized) params.set('uncategorized', 'true')
-  if (onlyNotCounted) params.set('not_counted', 'true')
+  if (show !== 'all') params.set(show, 'true')
 
   const txs = useQuery({
-    queryKey: ['transactions', page, search, accountId, onlyUncategorized, onlyNotCounted],
+    queryKey: ['transactions', page, search, accountId, show],
     queryFn: () => get<{ items: Transaction[]; total: number }>(`/api/transactions?${params}`),
+    placeholderData: keepPreviousData,
   })
 
   const invalidate = () => {
@@ -51,9 +92,11 @@ export default function Transactions() {
 
   const update = useMutation({
     mutationFn: ({ id, changes }: { id: number; changes: Partial<Transaction> }) =>
-      patch(`/api/transactions/${id}`, changes),
-    onSuccess: invalidate,
-    onError: (error) => alert(error.message),
+      patch<Transaction>(`/api/transactions/${id}`, changes),
+    onSuccess: (saved) => {
+      setOpenTx((open) => (open?.id === saved.id ? saved : open))
+      invalidate()
+    },
   })
 
   const createRule = useMutation({
@@ -61,6 +104,7 @@ export default function Transactions() {
       post('/api/rules', payload),
     onSuccess: () => {
       setRuleFor(null)
+      setOffer(null)
       invalidate()
     },
   })
@@ -72,17 +116,15 @@ export default function Transactions() {
     const merchant = tx.counterparty?.trim()
     if (!categoryId || tx.category_id !== null || !merchant || Number(tx.amount) >= 0) return
     const category = categories.data?.find((c) => c.id === categoryId)?.name
-    if (confirm(`Also use "${category}" for other uncategorized and future payments to ${merchant}?`)) {
-      createRule.mutate(
-        { category_id: categoryId, pattern: merchant, outgoing_only: true },
-        { onError: (error) => alert(error.message) },
-      )
-    }
+    if (!category) return
+    setOpenTx(null)
+    createRule.reset()
+    setOffer({ merchant, categoryId, category })
   }
 
   // Transfer categories (Internal Transfer, Investments) are never counted either.
-  const inTransferCategory = (tx: Transaction) =>
-    categories.data?.find((c) => c.id === tx.category_id)?.kind === 'transfer'
+  const categoryOf = (tx: Transaction) => categories.data?.find((c) => c.id === tx.category_id)
+  const inTransferCategory = (tx: Transaction) => categoryOf(tx)?.kind === 'transfer'
 
   const countsAs = (tx: Transaction): CountsAs => {
     if (tx.excluded_from_analytics) return 'excluded'
@@ -100,22 +142,51 @@ export default function Transactions() {
   const total = txs.data?.total ?? 0
   const lastPage = Math.max(0, Math.ceil(total / PAGE_SIZE) - 1)
 
-  return (
-    <div className="space-y-4">
-      <h1 className="text-2xl font-bold">Transactions</h1>
+  const categorySelect = (tx: Transaction, className: string, id?: string) => (
+    <select
+      id={id}
+      aria-label={id ? undefined : `Category of ${tx.description}`}
+      className={className}
+      value={tx.category_id ?? ''}
+      onChange={(e) => chooseCategory(tx, e.target.value ? Number(e.target.value) : null)}
+    >
+      <option value="">Uncategorized</option>
+      {categories.data?.map((c) => (
+        <option key={c.id} value={c.id}>
+          {c.name}
+        </option>
+      ))}
+    </select>
+  )
 
-      <div className="flex flex-wrap items-center gap-3">
-        <input
-          className="w-64 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-          placeholder="Search description / counterparty…"
-          value={search}
-          onChange={(e) => {
-            setSearch(e.target.value)
-            setPage(0)
-          }}
-        />
+  return (
+    <div>
+      <PageHeader title="Transactions">
+        <span className="text-sm text-muted">{total.toLocaleString('it-IT')} in total</span>
+      </PageHeader>
+
+      <div className="mb-3 flex flex-col gap-3 md:flex-row">
+        <div className="relative flex-1">
+          <Search
+            size={18}
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted"
+          />
+          <input
+            type="search"
+            aria-label="Search transactions"
+            className="field pl-10"
+            placeholder="Search by shop, person or text"
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value)
+              setPage(0)
+            }}
+          />
+        </div>
         <select
-          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+          aria-label="Account"
+          className="field md:w-60"
           value={accountId}
           onChange={(e) => {
             setAccountId(e.target.value)
@@ -123,141 +194,196 @@ export default function Transactions() {
           }}
         >
           <option value="">All accounts</option>
-          {accounts.data?.filter((a) => a.kind !== 'asset').map((a) => (
-            <option key={a.id} value={a.id}>
-              {a.name}
-            </option>
-          ))}
-        </select>
-        <label className="flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={onlyUncategorized}
-            onChange={(e) => {
-              setOnlyUncategorized(e.target.checked)
-              setPage(0)
-            }}
-          />
-          Uncategorized only
-        </label>
-        <label className="flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={onlyNotCounted}
-            onChange={(e) => {
-              setOnlyNotCounted(e.target.checked)
-              setPage(0)
-            }}
-          />
-          Not counted only
-        </label>
-        <span className="ml-auto text-sm text-slate-500">{total} transactions</span>
-      </div>
-
-      <div className="overflow-x-auto rounded-xl bg-white shadow-sm">
-        <table className="w-full text-sm">
-          <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
-            <tr>
-              <th className="px-3 py-3">Date</th>
-              <th className="px-3 py-3">Description</th>
-              <th className="px-3 py-3">Category</th>
-              <th className="px-3 py-3">Analytics</th>
-              <th className="px-3 py-3 text-right">Amount</th>
-              <th className="px-3 py-3" />
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {txs.data?.items.map((t) => (
-              <tr key={t.id} className={countsAs(t) === 'counted' ? '' : 'bg-slate-50 text-slate-500'}>
-                <td className="whitespace-nowrap px-3 py-2">{t.booking_date}</td>
-                <td className="w-full max-w-0 px-3 py-2">
-                  <div className="truncate" title={t.description}>{t.description}</div>
-                  <div className="truncate text-xs text-slate-500">{accountName(t.account_id)}</div>
-                </td>
-                <td className="px-3 py-2">
-                  <select
-                    className="rounded border border-transparent bg-transparent py-1 text-sm hover:border-slate-300"
-                    value={t.category_id ?? ''}
-                    onChange={(e) =>
-                      chooseCategory(t, e.target.value ? Number(e.target.value) : null)
-                    }
-                  >
-                    <option value="">—</option>
-                    {categories.data?.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.icon} {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </td>
-                <td className="px-3 py-2">
-                  <select
-                    aria-label={`Count ${t.description} in analytics`}
-                    className="rounded border border-transparent bg-transparent py-1 text-sm hover:border-slate-300"
-                    value={countsAs(t)}
-                    onChange={(e) => setCountsAs(t, e.target.value as CountsAs)}
-                  >
-                    <option value="counted">Counted</option>
-                    <option value="transfer">Own transfer</option>
-                    <option value="excluded">Excluded</option>
-                  </select>
-                </td>
-                <td
-                  className={`whitespace-nowrap px-3 py-2 text-right font-medium ${
-                    Number(t.amount) > 0 && countsAs(t) === 'counted' ? 'text-emerald-600' : ''
-                  }`}
-                >
-                  {eur(Number(t.amount))}
-                </td>
-                <td className="whitespace-nowrap px-2 py-2">
-                  <button
-                    className="rounded px-2 py-1 text-xs text-indigo-600 hover:bg-indigo-50"
-                    title="Create a rule from this transaction"
-                    onClick={() => setRuleFor(t)}
-                  >
-                    + rule
-                  </button>
-                </td>
-              </tr>
+          {accounts.data
+            ?.filter((a) => a.kind !== 'asset')
+            .map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
             ))}
-            {txs.data?.items.length === 0 && (
-              <tr>
-                <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
-                  No transactions match.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+        </select>
+      </div>
+      <div className="mb-6 overflow-x-auto">
+        <Segmented
+          label="Show"
+          options={SHOW_OPTIONS}
+          value={show}
+          onChange={(v) => {
+            setShow(v)
+            setPage(0)
+          }}
+        />
       </div>
 
-      <div className="flex items-center justify-end gap-2 text-sm">
-        <button
-          className="rounded-lg border border-slate-300 px-3 py-1 disabled:opacity-40"
-          disabled={page === 0}
-          onClick={() => setPage(page - 1)}
+      <ErrorText error={txs.error ?? (openTx ? null : update.error)} />
+
+      {groupByDay(txs.data?.items ?? []).map(([day, items]) => (
+        <section key={day} className="mb-6">
+          <h2 className="border-b border-line pb-2 text-sm font-medium text-muted">
+            {formatDay(day)}
+          </h2>
+          <ul>
+            {items.map((t) => {
+              const counts = countsAs(t)
+              const amount = Number(t.amount)
+              return (
+                <li
+                  key={t.id}
+                  className="relative flex min-h-16 items-center gap-3 border-b border-line py-2"
+                >
+                  <CategoryIcon name={categoryOf(t)?.name} />
+                  {/* The button's ::after covers the row, so all of it can be tapped. */}
+                  <button
+                    type="button"
+                    className="min-w-0 flex-1 text-left after:absolute after:inset-0"
+                    onClick={() => {
+                      update.reset()
+                      setOpenTx(t)
+                    }}
+                  >
+                    <span className="block truncate">{t.counterparty || t.description}</span>
+                    <span className="block truncate text-sm text-muted">
+                      {counts !== 'counted' && (
+                        <span className="text-ink">
+                          {counts === 'transfer' ? 'Own transfer' : 'Excluded'},{' '}
+                        </span>
+                      )}
+                      <span className="md:hidden">
+                        {categoryOf(t)?.name ?? 'Uncategorized'},{' '}
+                      </span>
+                      {accountName(t.account_id)}
+                    </span>
+                  </button>
+                  {categorySelect(
+                    t,
+                    'relative z-[1] hidden h-9 w-44 rounded-lg bg-transparent px-2 text-sm text-muted hover:bg-raised hover:text-ink md:block',
+                  )}
+                  <span
+                    className={`shrink-0 text-right font-medium md:w-32 ${
+                      counts !== 'counted' ? 'text-muted' : amount > 0 ? 'text-gain' : ''
+                    }`}
+                  >
+                    {eurSigned(amount)}
+                  </span>
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+      ))}
+      {txs.data?.items.length === 0 && (
+        <p className="border-y border-line py-10 text-muted">
+          {search || accountId || show !== 'all'
+            ? 'Nothing matches these filters.'
+            : 'No transactions yet. Connect a bank under Accounts, or import a file.'}
+        </p>
+      )}
+
+      {lastPage > 0 && (
+        <div className="flex justify-center">
+          <Stepper
+            what="page"
+            label={`Page ${page + 1} of ${lastPage + 1}`}
+            onPrevious={() => setPage(page - 1)}
+            onNext={() => setPage(page + 1)}
+            previousDisabled={page === 0}
+            nextDisabled={page >= lastPage}
+          />
+        </div>
+      )}
+
+      {openTx && (
+        <Dialog
+          key={openTx.id}
+          title={openTx.counterparty || openTx.description}
+          onClose={() => setOpenTx(null)}
         >
-          Previous
-        </button>
-        <span>
-          Page {page + 1} / {lastPage + 1}
-        </span>
-        <button
-          className="rounded-lg border border-slate-300 px-3 py-1 disabled:opacity-40"
-          disabled={page >= lastPage}
-          onClick={() => setPage(page + 1)}
+          <div className="space-y-5">
+            <div>
+              <div className="text-3xl font-semibold tracking-tight">
+                {eur(Number(openTx.amount))}
+              </div>
+              <div className="mt-1 text-muted">
+                {formatDay(openTx.booking_date)}, {accountName(openTx.account_id)}
+              </div>
+              {openTx.counterparty && (
+                <p className="mt-2 text-sm break-words text-muted">{openTx.description}</p>
+              )}
+            </div>
+            <Field label="Category" htmlFor="tx-category">
+              {categorySelect(openTx, 'field', 'tx-category')}
+            </Field>
+            <div>
+              <div className="mb-1.5 text-sm text-muted">In your spending and income</div>
+              <Segmented
+                label="In your spending and income"
+                options={COUNTS_AS_OPTIONS}
+                value={countsAs(openTx)}
+                onChange={(v) => setCountsAs(openTx, v)}
+              />
+              <p className="mt-2 text-sm text-muted">
+                Choose Excluded for money you lent or got back.
+              </p>
+            </div>
+            <ErrorText error={update.error} />
+            <button
+              type="button"
+              className="btn btn-plain w-full"
+              onClick={() => {
+                createRule.reset()
+                setRuleFor(openTx)
+                setOpenTx(null)
+              }}
+            >
+              Make a rule for payments like this
+            </button>
+          </div>
+        </Dialog>
+      )}
+
+      {offer && (
+        <Dialog
+          title={`Use ${offer.category} for all payments to ${offer.merchant}?`}
+          onClose={() => setOffer(null)}
         >
-          Next
-        </button>
-      </div>
+          <p className="mb-5 text-muted">
+            This covers future payments and the ones that have no category yet.
+          </p>
+          <ErrorText error={createRule.error} />
+          <div className="mt-3 flex gap-2">
+            <button
+              type="button"
+              className="btn btn-plain flex-1"
+              onClick={() => setOffer(null)}
+            >
+              Only this one
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary flex-1"
+              disabled={createRule.isPending}
+              onClick={() =>
+                createRule.mutate({
+                  category_id: offer.categoryId,
+                  pattern: offer.merchant,
+                  outgoing_only: true,
+                })
+              }
+            >
+              Use for all
+            </button>
+          </div>
+        </Dialog>
+      )}
 
       {ruleFor && (
         <RuleDialog
           tx={ruleFor}
           categories={categories.data ?? []}
+          pending={createRule.isPending}
           onClose={() => setRuleFor(null)}
           onSave={(category_id, pattern) => createRule.mutate({ category_id, pattern })}
-          error={createRule.isError ? (createRule.error as Error).message : null}
+          error={createRule.error}
         />
       )}
     </div>
@@ -267,55 +393,60 @@ export default function Transactions() {
 function RuleDialog({
   tx,
   categories,
+  pending,
   onClose,
   onSave,
   error,
 }: {
   tx: Transaction
   categories: Category[]
+  pending: boolean
   onClose: () => void
   onSave: (categoryId: number, pattern: string) => void
-  error: string | null
+  error: Error | null
 }) {
   const [pattern, setPattern] = useState(tx.counterparty || tx.description.slice(0, 30))
   const [categoryId, setCategoryId] = useState(tx.category_id ?? categories[0]?.id)
 
   return (
-    <div className="fixed inset-0 z-10 flex items-center justify-center bg-black/40" onClick={onClose}>
-      <div className="w-96 rounded-xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
-        <h3 className="mb-4 font-semibold">Create categorization rule</h3>
-        <label className="mb-1 block text-xs text-slate-500">When description contains</label>
-        <input
-          className="mb-3 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-          value={pattern}
-          onChange={(e) => setPattern(e.target.value)}
-        />
-        <label className="mb-1 block text-xs text-slate-500">Assign category</label>
-        <select
-          className="mb-4 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-          value={categoryId}
-          onChange={(e) => setCategoryId(Number(e.target.value))}
-        >
-          {categories.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.icon} {c.name}
-            </option>
-          ))}
-        </select>
-        {error && <p className="mb-3 text-sm text-red-600">{error}</p>}
-        <div className="flex justify-end gap-2">
-          <button className="rounded-lg px-3 py-2 text-sm hover:bg-slate-100" onClick={onClose}>
-            Cancel
-          </button>
-          <button
-            className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-700"
-            disabled={!pattern.trim() || !categoryId}
-            onClick={() => onSave(categoryId!, pattern.trim())}
+    <Dialog title="Categorize payments like this" onClose={onClose}>
+      <form
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (categoryId && pattern.trim()) onSave(categoryId, pattern.trim())
+        }}
+      >
+        <Field label="When the text contains" htmlFor="rule-pattern">
+          <input
+            id="rule-pattern"
+            className="field"
+            value={pattern}
+            onChange={(e) => setPattern(e.target.value)}
+          />
+        </Field>
+        <Field label="Use this category" htmlFor="rule-category">
+          <select
+            id="rule-category"
+            className="field"
+            value={categoryId}
+            onChange={(e) => setCategoryId(Number(e.target.value))}
           >
-            Save & apply
-          </button>
-        </div>
-      </div>
-    </div>
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <ErrorText error={error} />
+        <button
+          className="btn btn-primary w-full"
+          disabled={!pattern.trim() || !categoryId || pending}
+        >
+          {pending ? 'Saving…' : 'Save rule'}
+        </button>
+      </form>
+    </Dialog>
   )
 }

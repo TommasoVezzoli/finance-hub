@@ -52,7 +52,7 @@ Or with Docker: `docker compose up --build` → app at http://localhost:8080.
 3. The backend must therefore serve TLS on port 3000: `./run.sh` does this using the certs in
    `backend/data/certs/` (generate trusted localhost certs with
    [mkcert](https://github.com/FiloSottile/mkcert): `mkcert localhost 127.0.0.1 ::1`).
-4. In the app: **Accounts → Connect bank (PSD2)**, pick UniCredit or HYPE (both covered), approve
+4. In the app: **Accounts → Connect a bank**, pick UniCredit or HYPE (both covered), approve
    in the bank's page/app. Consent lasts ~90 days; the Accounts page shows expiry and lets you
    reconnect.
 
@@ -133,7 +133,7 @@ Notes:
 ## Security notes
 
 - Servers bind to localhost by default (see `docker-compose.yml`).
-- **Set a password** (sidebar) to encrypt the whole database (SQLCipher), the credentials key and
+- **Set a password** (sidebar, or More on a phone) to encrypt the whole database (SQLCipher), the credentials key and
   the Enable Banking private key. The readable originals are removed. The app then locks on every
   backend start and after 30 idle minutes; background syncs only run once it has been unlocked.
 - The password cannot be recovered. To back up, stop the backend and copy `finance.enc.db` and

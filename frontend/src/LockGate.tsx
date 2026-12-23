@@ -1,6 +1,8 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Lock } from 'lucide-react'
 import { ApiError, LOCKED_EVENT, get, post } from './api'
+import { Dialog, ErrorText, Field, Mark } from './ui'
 
 interface AuthStatus {
   protected: boolean
@@ -8,9 +10,6 @@ interface AuthStatus {
 }
 
 const MIN_LENGTH = 12
-const inputClass = 'mb-4 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm'
-const buttonClass =
-  'w-full rounded-lg bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50'
 
 function useAuthStatus() {
   return useQuery({
@@ -44,7 +43,7 @@ export default function LockGate({ children }: { children: ReactNode }) {
   const outdated = status.error instanceof ApiError && status.error.status === 404
   return (
     <Screen title={outdated ? 'Restart the backend' : 'Waiting for the backend'}>
-      <p className="text-sm text-slate-600">
+      <p className="text-muted">
         {outdated
           ? 'It is still running an older version. Press Ctrl+C in its window, then start it again.'
           : 'Finance Hub cannot reach its backend yet. This page continues by itself once it is running.'}
@@ -55,9 +54,10 @@ export default function LockGate({ children }: { children: ReactNode }) {
 
 function Screen({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <main className="flex min-h-screen items-center justify-center bg-slate-900 p-4">
-      <div className="w-96 rounded-xl bg-white p-6 shadow-xl">
-        <h1 className="mb-4 text-lg font-semibold">{title}</h1>
+    <main className="flex min-h-dvh items-center justify-center p-6">
+      <div className="w-full max-w-sm">
+        <Mark size={44} />
+        <h1 className="mt-5 mb-6">{title}</h1>
         {children}
       </div>
     </main>
@@ -80,25 +80,20 @@ function UnlockScreen() {
 
   return (
     <Screen title="Finance Hub is locked">
-      <form onSubmit={submit}>
-        <label htmlFor="password" className="mb-1 block text-xs text-slate-500">
-          Password
-        </label>
-        <input
-          id="password"
-          type="password"
-          autoComplete="current-password"
-          autoFocus
-          className={inputClass}
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-        />
-        {unlock.isError && (
-          <p role="alert" className="mb-3 text-sm text-red-600">
-            {unlock.error.message}
-          </p>
-        )}
-        <button className={buttonClass} disabled={!password || unlock.isPending}>
+      <form onSubmit={submit} className="space-y-4">
+        <Field label="Password" htmlFor="password">
+          <input
+            id="password"
+            type="password"
+            autoComplete="current-password"
+            autoFocus
+            className="field"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </Field>
+        <ErrorText error={unlock.error} />
+        <button className="btn btn-primary w-full" disabled={!password || unlock.isPending}>
           {unlock.isPending ? 'Unlocking…' : 'Unlock'}
         </button>
       </form>
@@ -106,7 +101,7 @@ function UnlockScreen() {
   )
 }
 
-/** Sidebar control: set a password, or lock now. */
+/** Navigation control: set a password, or lock now. */
 export function ProtectionStatus() {
   const status = useAuthStatus()
   const [settingUp, setSettingUp] = useState(false)
@@ -115,21 +110,26 @@ export function ProtectionStatus() {
     onSuccess: () => window.dispatchEvent(new Event(LOCKED_EVENT)),
   })
 
-  const itemClass = 'w-full rounded-lg px-3 py-2 text-left text-sm font-medium'
   return (
     <>
       {status.data?.protected ? (
-        <button className={`${itemClass} hover:bg-slate-800`} onClick={() => lock.mutate()}>
-          <span className="mr-2">🔒</span>Lock now
+        <button
+          className="flex h-11 w-full items-center gap-3 rounded-lg px-3 font-medium text-muted hover:text-ink"
+          onClick={() => lock.mutate()}
+        >
+          <Lock size={19} aria-hidden="true" />
+          Lock now
         </button>
       ) : (
         <button
-          className={`${itemClass} bg-amber-400 text-slate-900 hover:bg-amber-300`}
+          className="btn w-full bg-warn text-ground hover:brightness-110"
           onClick={() => setSettingUp(true)}
         >
+          <Lock size={18} aria-hidden="true" />
           Set a password
         </button>
       )}
+      <ErrorText error={lock.error} />
       {settingUp && <SetupDialog onClose={() => setSettingUp(false)} />}
     </>
   )
@@ -161,82 +161,68 @@ function SetupDialog({ onClose }: { onClose: () => void }) {
     if (!problem && understood) setup.mutate()
   }
 
+  if (setup.data) {
+    return (
+      <Dialog title="Your data is encrypted" onClose={onClose}>
+        <p className="mb-5 text-muted">
+          These readable files could not be removed. Stop the backend and delete them from
+          backend/data: {setup.data.leftovers.join(', ')}
+        </p>
+        <button className="btn btn-primary w-full" onClick={onClose}>
+          Close
+        </button>
+      </Dialog>
+    )
+  }
+
   return (
-    <div className="fixed inset-0 z-10 flex items-center justify-center bg-black/40 text-slate-900">
-      <div role="dialog" aria-modal="true" aria-labelledby="setup-title" className="w-96 rounded-xl bg-white p-6 shadow-xl">
-        <h2 id="setup-title" className="mb-2 font-semibold">
-          Protect your data with a password
-        </h2>
-        {setup.data ? (
-          <>
-            <p className="mb-4 text-sm">
-              Your data is now encrypted, but these readable files could not be removed. Stop the
-              backend and delete them from backend/data: {setup.data.leftovers.join(', ')}
-            </p>
-            <button className={buttonClass} onClick={onClose}>
-              Close
-            </button>
-          </>
-        ) : (
-          <form onSubmit={submit}>
-            <p className="mb-4 text-sm text-slate-600">
-              This encrypts your transactions, bank connections and keys, and removes the readable
-              files. You will enter the password whenever the app starts or has been idle for 30
-              minutes.
-            </p>
-            <label htmlFor="new-password" className="mb-1 block text-xs text-slate-500">
-              New password
-            </label>
-            <input
-              id="new-password"
-              type="password"
-              autoComplete="new-password"
-              autoFocus
-              className={inputClass}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-            <label htmlFor="repeat-password" className="mb-1 block text-xs text-slate-500">
-              Repeat password
-            </label>
-            <input
-              id="repeat-password"
-              type="password"
-              autoComplete="new-password"
-              className={inputClass}
-              value={repeat}
-              onChange={(e) => setRepeat(e.target.value)}
-            />
-            <label className="mb-4 flex items-start gap-2 text-sm">
-              <input
-                type="checkbox"
-                className="mt-1"
-                checked={understood}
-                onChange={(e) => setUnderstood(e.target.checked)}
-              />
-              I understand that nobody can reset this password. If I forget it, everything stored
-              here is lost.
-            </label>
-            {password && problem && <p className="mb-3 text-sm text-slate-600">{problem}</p>}
-            {setup.isError && (
-              <p role="alert" className="mb-3 text-sm text-red-600">
-                {setup.error.message}
-              </p>
-            )}
-            <button className={buttonClass} disabled={!!problem || !understood || setup.isPending}>
-              {setup.isPending ? 'Encrypting…' : 'Encrypt my data'}
-            </button>
-            <button
-              type="button"
-              className="mt-2 w-full rounded-lg px-3 py-2 text-sm hover:bg-slate-100"
-              onClick={onClose}
-              disabled={setup.isPending}
-            >
-              Cancel
-            </button>
-          </form>
-        )}
-      </div>
-    </div>
+    <Dialog title="Protect your data with a password" onClose={onClose}>
+      <form onSubmit={submit} className="space-y-4">
+        <p className="text-muted">
+          This encrypts your transactions, bank connections and keys, and removes the readable
+          files. You will enter the password whenever the app starts or has been idle for 30
+          minutes.
+        </p>
+        <Field label="New password" htmlFor="new-password">
+          <input
+            id="new-password"
+            type="password"
+            autoComplete="new-password"
+            autoFocus
+            className="field"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </Field>
+        <Field label="Repeat password" htmlFor="repeat-password">
+          <input
+            id="repeat-password"
+            type="password"
+            autoComplete="new-password"
+            className="field"
+            value={repeat}
+            onChange={(e) => setRepeat(e.target.value)}
+          />
+        </Field>
+        <label className="flex items-start gap-3">
+          <input
+            type="checkbox"
+            className="mt-1 size-4 shrink-0"
+            checked={understood}
+            onChange={(e) => setUnderstood(e.target.checked)}
+          />
+          I understand that nobody can reset this password. If I forget it, everything stored here
+          is lost.
+        </label>
+        {password && problem && <p className="text-sm text-muted">{problem}</p>}
+        <ErrorText error={setup.error} />
+        <button
+          className="btn btn-primary w-full"
+          disabled={!!problem || !understood || setup.isPending}
+        >
+          {setup.isPending ? 'Encrypting…' : 'Encrypt my data'}
+        </button>
+      </form>
+    </Dialog>
   )
 }

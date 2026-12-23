@@ -94,6 +94,7 @@ export interface Summary {
     kind: string
     currency: string
     value: number
+    broker_cash?: number
     last_synced_at: string | null
   }[]
 }
@@ -177,7 +178,7 @@ export const KIND_LABELS: Record<string, string> = {
   checking: 'Checking',
   card: 'Card',
   investment: 'Investment',
-  wallet: 'Wallet / cash',
+  wallet: 'Wallet or cash',
   liability: 'Debt',
   asset: 'Belonging',
 }
@@ -191,7 +192,28 @@ export function parseAmount(input: string): string | null {
   return /^-?\d+(\.\d+)?$/.test(text) ? text : null
 }
 
+const euro = new Intl.NumberFormat('it-IT', {
+  style: 'currency',
+  currency: 'EUR',
+  useGrouping: 'always',
+})
+const euroWhole = new Intl.NumberFormat('it-IT', {
+  style: 'currency',
+  currency: 'EUR',
+  useGrouping: 'always',
+  maximumFractionDigits: 0,
+})
+// A real minus sign lines up with digits; the hyphen Intl gives does not.
+const minus = (text: string) => text.replace('-', '−')
+
 export const eur = (value: number | null | undefined) =>
-  value == null
-    ? '—'
-    : new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' }).format(value)
+  value == null ? '—' : minus(euro.format(value))
+export const eurWhole = (value: number) => minus(euroWhole.format(value))
+export const eurSigned = (value: number) => (value > 0 ? '+' : '') + eur(value)
+
+/** "2026-12-23" as "23 Dec 2026", or without the year when it is this year. */
+export function formatDay(day: string) {
+  const date = new Date(`${day.slice(0, 10)}T12:00:00`)
+  const year = date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric'
+  return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year })
+}

@@ -1,8 +1,10 @@
 import { useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ChevronRight, Plus, RefreshCw } from 'lucide-react'
 import {
   del,
   eur,
+  formatDay,
   get,
   KIND_LABELS,
   parseAmount,
@@ -10,7 +12,9 @@ import {
   post,
   type Account,
   type Connection,
+  type Summary,
 } from '../api'
+import { DeleteButton, Dialog, ErrorText, Field, PageHeader } from '../ui'
 
 export default function Accounts() {
   const queryClient = useQueryClient()
@@ -36,146 +40,141 @@ export default function Accounts() {
   })
 
   return (
-    <div className="space-y-8">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold">Accounts & Connections</h1>
+    <div>
+      <PageHeader title="Accounts">
         <button
-          className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+          className="btn btn-plain"
           disabled={syncAll.isPending}
           onClick={() => syncAll.mutate()}
         >
-          {syncAll.isPending ? 'Syncing…' : '↻ Sync all'}
+          <RefreshCw
+            size={17}
+            aria-hidden="true"
+            className={syncAll.isPending ? 'motion-safe:animate-spin' : ''}
+          />
+          {syncAll.isPending ? 'Syncing…' : 'Sync all'}
         </button>
-      </div>
+      </PageHeader>
+      <ErrorText error={accounts.error ?? connections.error ?? syncAll.error} />
 
-      <ConnectionsSection connections={connections.data ?? []} onChange={invalidate} />
-      <ManualAccountsSection accounts={accounts.data ?? []} onChange={invalidate} />
+      <div className="space-y-12">
+        <OwnAndOwe accounts={accounts.data} onChange={invalidate} />
+        <Connections connections={connections.data} onChange={invalidate} />
+      </div>
     </div>
   )
 }
 
-function StatusBadge({ status }: { status: string }) {
-  const styles: Record<string, string> = {
-    active: 'bg-emerald-100 text-emerald-700',
-    pending: 'bg-amber-100 text-amber-700',
-    error: 'bg-red-100 text-red-700',
-    expired: 'bg-red-100 text-red-700',
-  }
-  return (
-    <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${styles[status] ?? ''}`}>
-      {status}
-    </span>
-  )
+const STATUS: Record<string, { label: string; color: string }> = {
+  active: { label: 'Connected', color: 'bg-gain' },
+  pending: { label: 'Not finished', color: 'bg-warn' },
+  error: { label: 'Sync failed', color: 'bg-loss' },
+  expired: { label: 'Access expired, connect again', color: 'bg-loss' },
 }
 
-function ConnectionsSection({
+function Connections({
   connections,
   onChange,
 }: {
-  connections: Connection[]
+  connections: Connection[] | undefined
   onChange: () => void
 }) {
-  const [showBankPicker, setShowBankPicker] = useState(false)
-  const [showTRPairing, setShowTRPairing] = useState(false)
+  const [adding, setAdding] = useState<'bank' | 'trade_republic' | null>(null)
+  const [openId, setOpenId] = useState<number | null>(null)
+  const open = connections?.find((c) => c.id === openId)
 
   const syncOne = useMutation({
     mutationFn: (id: number) => post(`/api/connections/${id}/sync`),
-    onSuccess: onChange,
+    onSettled: onChange,
   })
   const remove = useMutation({
     mutationFn: (id: number) => del(`/api/connections/${id}`),
-    onSuccess: onChange,
+    onSuccess: () => {
+      setOpenId(null)
+      onChange()
+    },
   })
 
   return (
-    <section className="space-y-3">
-      <div className="flex items-center gap-3">
-        <h2 className="font-semibold">Bank & broker connections</h2>
-        <button
-          className="rounded-lg border border-indigo-300 px-3 py-1.5 text-sm text-indigo-700 hover:bg-indigo-50"
-          onClick={() => setShowBankPicker(true)}
-        >
-          + Connect bank (PSD2)
-        </button>
-        <button
-          className="rounded-lg border border-indigo-300 px-3 py-1.5 text-sm text-indigo-700 hover:bg-indigo-50"
-          onClick={() => setShowTRPairing(true)}
-        >
-          + Pair Trade Republic
-        </button>
-      </div>
-
-      <div className="overflow-hidden rounded-xl bg-white shadow-sm">
-        <table className="w-full text-sm">
-          <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
-            <tr>
-              <th className="px-4 py-3">Connection</th>
-              <th className="px-4 py-3">Status</th>
-              <th className="px-4 py-3">Consent expires</th>
-              <th className="px-4 py-3">Accounts</th>
-              <th className="px-4 py-3 text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {connections.map((c) => (
-              <tr key={c.id}>
-                <td className="px-4 py-3">
-                  <div className="font-medium">{c.name}</div>
-                  {c.last_error && (
-                    <div className="mt-0.5 max-w-md truncate text-xs text-red-500" title={c.last_error}>
-                      {c.last_error}
-                    </div>
-                  )}
-                </td>
-                <td className="px-4 py-3">
-                  <StatusBadge status={c.status} />
-                </td>
-                <td className="px-4 py-3 text-slate-500">
-                  {c.consent_expires_at ? c.consent_expires_at.slice(0, 10) : '—'}
-                </td>
-                <td className="px-4 py-3 text-slate-500">
-                  {c.accounts.map((a) => a.name).join(', ') || '—'}
-                </td>
-                <td className="px-4 py-3 text-right">
-                  <button
-                    className="mr-2 rounded px-2 py-1 text-xs text-indigo-600 hover:bg-indigo-50"
-                    onClick={() => syncOne.mutate(c.id)}
-                  >
-                    sync
-                  </button>
-                  <button
-                    className="rounded px-2 py-1 text-xs text-red-600 hover:bg-red-50"
-                    onClick={() => {
-                      if (confirm(`Delete ${c.name} and all its accounts/transactions?`))
-                        remove.mutate(c.id)
-                    }}
-                  >
-                    delete
-                  </button>
-                </td>
-              </tr>
-            ))}
-            {connections.length === 0 && (
-              <tr>
-                <td colSpan={5} className="px-4 py-8 text-center text-slate-400">
-                  No connections yet. Connect UniCredit/Hype via PSD2 or pair Trade Republic.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      {(syncOne.isError || remove.isError) && (
-        <p className="text-sm text-red-600">
-          {((syncOne.error || remove.error) as Error).message}
+    <section>
+      <h2 className="mb-2">Bank connections</h2>
+      {connections?.map((c) => {
+        const status = STATUS[c.status] ?? { label: c.status, color: 'bg-edge' }
+        return (
+          <button
+            key={c.id}
+            className="row min-h-16"
+            onClick={() => {
+              syncOne.reset()
+              remove.reset()
+              setOpenId(c.id)
+            }}
+          >
+            <span className="min-w-0 flex-1">
+              <span className="block truncate font-medium">{c.name}</span>
+              <span className="flex items-center gap-2 text-sm text-muted">
+                <span className={`size-2 shrink-0 rounded-full ${status.color}`} />
+                <span className="truncate">{status.label}</span>
+              </span>
+            </span>
+            <ChevronRight size={18} aria-hidden="true" className="text-muted" />
+          </button>
+        )
+      })}
+      {connections?.length === 0 && (
+        <p className="border-y border-line py-6 text-muted">
+          Connect a bank to bring in balances and transactions automatically.
         </p>
       )}
-      {showBankPicker && <BankPickerDialog onClose={() => setShowBankPicker(false)} />}
-      {showTRPairing && (
+      <div className="mt-4 flex flex-wrap gap-2">
+        <button className="btn btn-plain" onClick={() => setAdding('bank')}>
+          Connect a bank
+        </button>
+        <button className="btn btn-plain" onClick={() => setAdding('trade_republic')}>
+          Pair Trade Republic
+        </button>
+      </div>
+
+      {open && (
+        <Dialog title={open.name} onClose={() => setOpenId(null)}>
+          <div className="space-y-4">
+            {open.last_error && <p className="text-sm break-words text-loss">{open.last_error}</p>}
+            <dl>
+              <div className="flex justify-between gap-6 border-b border-line py-3">
+                <dt className="text-muted">Accounts</dt>
+                <dd className="text-right">
+                  {open.accounts.map((a) => a.name).join(', ') || 'None yet'}
+                </dd>
+              </div>
+              {open.consent_expires_at && (
+                <div className="flex justify-between gap-6 border-b border-line py-3">
+                  <dt className="text-muted">Access until</dt>
+                  <dd>{formatDay(open.consent_expires_at)}</dd>
+                </div>
+              )}
+            </dl>
+            <ErrorText error={syncOne.error ?? remove.error} />
+            <button
+              className="btn btn-primary w-full"
+              disabled={syncOne.isPending}
+              onClick={() => syncOne.mutate(open.id)}
+            >
+              {syncOne.isPending ? 'Syncing…' : 'Sync now'}
+            </button>
+            <DeleteButton
+              label="Remove connection"
+              warning={`This deletes ${open.name}, its accounts and all their transactions from Finance Hub. Your bank is not affected.`}
+              pending={remove.isPending}
+              onDelete={() => remove.mutate(open.id)}
+            />
+          </div>
+        </Dialog>
+      )}
+      {adding === 'bank' && <BankPickerDialog onClose={() => setAdding(null)} />}
+      {adding === 'trade_republic' && (
         <TRPairingDialog
           onClose={() => {
-            setShowTRPairing(false)
+            setAdding(null)
             onChange()
           }}
         />
@@ -206,53 +205,47 @@ function BankPickerDialog({ onClose }: { onClose: () => void }) {
   )
 
   return (
-    <div className="fixed inset-0 z-10 flex items-center justify-center bg-black/40" onClick={onClose}>
-      <div
-        className="flex max-h-[70vh] w-[28rem] flex-col rounded-xl bg-white p-6 shadow-xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h3 className="mb-3 font-semibold">Connect a bank via PSD2</h3>
-        {banks.isError ? (
-          <p className="text-sm text-red-600">
-            {(banks.error as Error).message}
-            <br />
-            <span className="text-slate-500">
-              Hint: Enable Banking must be configured in backend/.env (see README).
-            </span>
+    <Dialog title="Connect a bank" onClose={onClose}>
+      {banks.isError ? (
+        <div className="space-y-2">
+          <ErrorText error={banks.error} />
+          <p className="text-sm text-muted">
+            Enable Banking has to be set up in backend/.env first. The README explains how.
           </p>
-        ) : (
-          <>
-            <input
-              autoFocus
-              className="mb-3 rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              placeholder="Search (e.g. UniCredit, Hype)…"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-            />
-            <ul className="flex-1 divide-y divide-slate-100 overflow-y-auto text-sm">
-              {filtered.map((b) => (
-                <li key={`${b.name}-${b.country}`}>
-                  <button
-                    className="w-full px-2 py-2.5 text-left hover:bg-indigo-50 disabled:opacity-50"
-                    disabled={connect.isPending}
-                    onClick={() => connect.mutate(b)}
-                  >
-                    {b.name} <span className="text-xs text-slate-400">({b.country})</span>
-                  </button>
-                </li>
-              ))}
-              {banks.isLoading && <li className="py-6 text-center text-slate-400">Loading banks…</li>}
-              {banks.isSuccess && filtered.length === 0 && (
-                <li className="py-6 text-center text-slate-400">No bank matches.</li>
-              )}
-            </ul>
-            {connect.isError && (
-              <p className="mt-2 text-sm text-red-600">{(connect.error as Error).message}</p>
+        </div>
+      ) : (
+        <>
+          <input
+            type="search"
+            aria-label="Search banks"
+            autoFocus
+            className="field"
+            placeholder="Search for your bank"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+          />
+          <ul className="mt-2 h-[45dvh] overflow-y-auto">
+            {filtered.map((b) => (
+              <li key={`${b.name}-${b.country}`}>
+                <button
+                  className="row min-h-12 disabled:opacity-40"
+                  disabled={connect.isPending}
+                  onClick={() => connect.mutate(b)}
+                >
+                  <span className="flex-1">{b.name}</span>
+                  <span className="pr-2 text-sm text-muted">{b.country}</span>
+                </button>
+              </li>
+            ))}
+            {banks.isLoading && <li className="py-6 text-muted">Loading banks…</li>}
+            {banks.isSuccess && filtered.length === 0 && (
+              <li className="py-6 text-muted">No bank with that name.</li>
             )}
-          </>
-        )}
-      </div>
-    </div>
+          </ul>
+          <ErrorText error={connect.error} />
+        </>
+      )}
+    </Dialog>
   )
 }
 
@@ -276,62 +269,72 @@ function TRPairingDialog({ onClose }: { onClose: () => void }) {
     onSuccess: onClose,
   })
 
-  const error = (start.error || complete.error) as Error | null
+  const askingForCode = connectionId !== null
+  const ready = askingForCode ? code.length === 4 : phone !== '' && pin !== ''
+  const pending = start.isPending || complete.isPending
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    if (!ready || pending) return
+    if (askingForCode) complete.mutate()
+    else start.mutate()
+  }
 
   return (
-    <div className="fixed inset-0 z-10 flex items-center justify-center bg-black/40" onClick={onClose}>
-      <div className="w-96 rounded-xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
-        <h3 className="mb-1 font-semibold">Pair Trade Republic</h3>
-        <p className="mb-4 text-xs text-slate-500">
-          Uses the unofficial Trade Republic API (read-only). Credentials are stored encrypted on
-          this machine only.
+    <Dialog title="Pair Trade Republic" onClose={onClose}>
+      <form onSubmit={submit} className="space-y-4">
+        <p className="text-sm text-muted">
+          This uses an unofficial connection that only reads your data. Your login is stored
+          encrypted on this computer.
         </p>
-        {connectionId === null ? (
-          <>
-            <label className="mb-1 block text-xs text-slate-500">Phone number</label>
+        {askingForCode ? (
+          <Field label="4-digit code from the app or SMS" htmlFor="tr-code">
             <input
-              className="mb-3 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-            />
-            <label className="mb-1 block text-xs text-slate-500">PIN</label>
-            <input
-              type="password"
-              className="mb-4 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              value={pin}
-              onChange={(e) => setPin(e.target.value)}
-            />
-            <button
-              className="w-full rounded-lg bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
-              disabled={start.isPending || !phone || !pin}
-              onClick={() => start.mutate()}
-            >
-              {start.isPending ? 'Contacting Trade Republic…' : 'Send code'}
-            </button>
-          </>
-        ) : (
-          <>
-            <label className="mb-1 block text-xs text-slate-500">
-              4-digit code (app notification or SMS)
-            </label>
-            <input
-              className="mb-4 w-full rounded-lg border border-slate-300 px-3 py-2 text-center font-mono text-lg tracking-widest"
+              id="tr-code"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              autoFocus
+              className="field"
               maxLength={4}
               value={code}
               onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
             />
-            <button
-              className="w-full rounded-lg bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
-              disabled={complete.isPending || code.length !== 4}
-              onClick={() => complete.mutate()}
-            >
-              {complete.isPending ? 'Pairing & first sync…' : 'Confirm'}
-            </button>
+          </Field>
+        ) : (
+          <>
+            <Field label="Phone number" htmlFor="tr-phone">
+              <input
+                id="tr-phone"
+                type="tel"
+                className="field"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+              />
+            </Field>
+            <Field label="PIN" htmlFor="tr-pin">
+              <input
+                id="tr-pin"
+                type="password"
+                inputMode="numeric"
+                className="field"
+                value={pin}
+                onChange={(e) => setPin(e.target.value)}
+              />
+            </Field>
           </>
         )}
-        {error && <p className="mt-3 text-sm text-red-600">{error.message}</p>}
-      </div>
-    </div>
+        <ErrorText error={start.error ?? complete.error} />
+        <button className="btn btn-primary w-full" disabled={!ready || pending}>
+          {askingForCode
+            ? pending
+              ? 'Pairing…'
+              : 'Pair'
+            : pending
+              ? 'Contacting Trade Republic…'
+              : 'Send code'}
+        </button>
+      </form>
+    </Dialog>
   )
 }
 
@@ -346,9 +349,6 @@ const ENTRY_TYPES: { value: EntryType; label: string; amount: string; example: s
   { value: 'card', label: 'Card', amount: 'Balance (€)', example: 'Credit card' },
   { value: 'investment', label: 'Investment', amount: 'Balance (€)', example: 'Scalable Capital' },
 ]
-
-const fieldClass = 'rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm'
-const labelClass = 'mb-1 block text-xs text-slate-500'
 
 // Local calendar day; toISOString() would give yesterday shortly after midnight.
 const today = () => new Date().toLocaleDateString('sv-SE')
@@ -388,249 +388,321 @@ function AddEntryForm({ onAdded }: { onAdded: () => void }) {
           ...(isDebt && { monthly_payment: parsed.payment }),
         }),
       }),
-    onSuccess: () => {
-      setName('')
-      setAmount('')
-      setRate('')
-      setPayment('')
-      setStartDate(today())
-      onAdded()
-    },
+    onSuccess: onAdded,
   })
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
-    if (valid) create.mutate()
+    if (valid && !create.isPending) create.mutate()
   }
 
   return (
-    <form onSubmit={submit} className="space-y-3 rounded-xl bg-white p-4 shadow-sm">
-      <div className="flex flex-wrap items-end gap-3">
-        <div>
-          <label htmlFor="entry-type" className={labelClass}>Type</label>
-          <select
-            id="entry-type"
-            className={fieldClass}
-            value={type}
-            onChange={(e) => {
-              setType(e.target.value as EntryType)
-              setChanges(false)
-            }}
-          >
-            {ENTRY_TYPES.map((t) => (
-              <option key={t.value} value={t.value}>{t.label}</option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label htmlFor="entry-name" className={labelClass}>Name</label>
-          <input
-            id="entry-name"
-            className={`w-56 ${fieldClass}`}
-            placeholder={`e.g. ${entry.example}`}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </div>
-        <div>
-          <label htmlFor="entry-amount" className={labelClass}>
-            {!scheduled ? entry.amount : isDebt ? 'Owed on that date (€)' : 'Price paid (€)'}
-          </label>
-          <input
-            id="entry-amount"
-            inputMode="decimal"
-            className={`w-36 ${fieldClass}`}
-            placeholder="0,00"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-          />
-        </div>
-        <button
-          className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
-          disabled={!valid || create.isPending}
+    <form onSubmit={submit} className="space-y-4">
+      <Field label="Type" htmlFor="entry-type">
+        <select
+          id="entry-type"
+          className="field"
+          value={type}
+          onChange={(e) => {
+            setType(e.target.value as EntryType)
+            setChanges(false)
+          }}
         >
-          Add
-        </button>
-      </div>
+          {ENTRY_TYPES.map((t) => (
+            <option key={t.value} value={t.value}>
+              {t.label}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Field label="Name" htmlFor="entry-name">
+        <input
+          id="entry-name"
+          className="field"
+          placeholder={entry.example}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+      </Field>
+      <Field
+        label={!scheduled ? entry.amount : isDebt ? 'Owed on that date (€)' : 'Price paid (€)'}
+        htmlFor="entry-amount"
+      >
+        <input
+          id="entry-amount"
+          inputMode="decimal"
+          className="field"
+          placeholder="0,00"
+          value={amount}
+          onChange={(e) => setAmount(e.target.value)}
+        />
+      </Field>
 
       {canChange && (
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={changes} onChange={(e) => setChanges(e.target.checked)} />
+        <label className="flex items-start gap-3">
+          <input
+            type="checkbox"
+            className="mt-1 size-4 shrink-0"
+            checked={changes}
+            onChange={(e) => setChanges(e.target.checked)}
+          />
           {isDebt
-            ? 'I pay this back monthly: lower the amount automatically'
-            : 'This loses value over time: lower the amount automatically'}
+            ? 'I pay this back monthly, so lower the amount automatically'
+            : 'This loses value over time, so lower the amount automatically'}
         </label>
       )}
 
       {scheduled && (
-        <div className="flex flex-wrap items-end gap-3">
-          <div>
-            <label htmlFor="entry-date" className={labelClass}>
-              {isDebt ? 'Date of that amount' : 'Bought on'}
-            </label>
+        <>
+          <Field label={isDebt ? 'Date of that amount' : 'Bought on'} htmlFor="entry-date">
             <input
               id="entry-date"
               type="date"
               max={today()}
-              className={fieldClass}
+              className="field"
               value={startDate}
               onChange={(e) => setStartDate(e.target.value)}
             />
-          </div>
-          <div>
-            <label htmlFor="entry-rate" className={labelClass}>
-              {isDebt ? 'Interest per year (%)' : 'Value lost per year (%)'}
-            </label>
-            <input
-              id="entry-rate"
-              inputMode="decimal"
-              className={`w-36 ${fieldClass}`}
-              placeholder={isDebt ? 'e.g. 4' : 'e.g. 15'}
-              value={rate}
-              onChange={(e) => setRate(e.target.value)}
-            />
-          </div>
-          {isDebt && (
-            <div>
-              <label htmlFor="entry-payment" className={labelClass}>Monthly payment (€)</label>
+          </Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field
+              label={isDebt ? 'Interest per year (%)' : 'Value lost per year (%)'}
+              htmlFor="entry-rate"
+            >
               <input
-                id="entry-payment"
+                id="entry-rate"
                 inputMode="decimal"
-                className={`w-36 ${fieldClass}`}
-                placeholder="e.g. 200"
-                value={payment}
-                onChange={(e) => setPayment(e.target.value)}
+                className="field"
+                placeholder={isDebt ? '4' : '15'}
+                value={rate}
+                onChange={(e) => setRate(e.target.value)}
               />
-            </div>
-          )}
-        </div>
+            </Field>
+            {isDebt && (
+              <Field label="Monthly payment (€)" htmlFor="entry-payment">
+                <input
+                  id="entry-payment"
+                  inputMode="decimal"
+                  className="field"
+                  placeholder="200"
+                  value={payment}
+                  onChange={(e) => setPayment(e.target.value)}
+                />
+              </Field>
+            )}
+          </div>
+        </>
       )}
-      {create.isError && <p className="text-sm text-red-600">{create.error.message}</p>}
+      <ErrorText error={create.error} />
+      <button className="btn btn-primary w-full" disabled={!valid || create.isPending}>
+        {create.isPending ? 'Adding…' : 'Add'}
+      </button>
     </form>
   )
 }
 
 function scheduleNote(a: Account) {
   if (!a.start_date) return null
-  const start = `${eur(Number(a.start_value))} on ${a.start_date}`
+  const start = `${eur(Number(a.start_value))} on ${formatDay(a.start_date)}`
   const rate = Number(a.yearly_rate_pct)
   if (a.kind === 'asset') return `${start}, loses ${rate}% a year`
   return `${start}, pays ${eur(Number(a.monthly_payment))} a month${rate ? ` at ${rate}% interest` : ''}`
 }
 
-function ManualAccountsSection({
+const GROUPS: { label: string; kinds: Account['kind'][] }[] = [
+  { label: 'Cash and bank accounts', kinds: ['checking', 'card', 'wallet'] },
+  { label: 'Investments', kinds: ['investment'] },
+  { label: 'Belongings', kinds: ['asset'] },
+  { label: 'Debts', kinds: ['liability'] },
+]
+
+function OwnAndOwe({
   accounts,
   onChange,
 }: {
-  accounts: Account[]
+  accounts: Account[] | undefined
   onChange: () => void
 }) {
-  const remove = useMutation({
-    mutationFn: (id: number) => del(`/api/accounts/${id}`),
-    onSuccess: onChange,
-  })
-  const rename = useMutation({
-    mutationFn: ({ id, name }: { id: number; name: string }) =>
-      patch(`/api/accounts/${id}`, { name }),
-    onSuccess: onChange,
-  })
-  const updateBalance = useMutation({
-    mutationFn: ({ id, current_balance }: { id: number; current_balance: string }) =>
-      patch(`/api/accounts/${id}`, { current_balance }),
-    onSuccess: onChange,
-  })
+  const [adding, setAdding] = useState(false)
+  const [openId, setOpenId] = useState<number | null>(null)
+  const open = accounts?.find((a) => a.id === openId)
 
-  const onRename = (a: Account) => {
-    const newName = prompt('New name:', a.name)?.trim()
-    if (newName && newName !== a.name) rename.mutate({ id: a.id, name: newName })
-  }
-
-  const onSetBalance = (a: Account) => {
-    const label = a.kind === 'liability' ? 'Amount owed today (€):' : 'Value today (€):'
-    const input = prompt(label, a.value_today)
-    if (input === null) return
-    const value = parseAmount(input)
-    if (value === null) alert(`"${input}" is not an amount.`)
-    else updateBalance.mutate({ id: a.id, current_balance: value })
+  // The summary knows what a broker's holdings are worth; the account only knows its cash.
+  const summary = useQuery({
+    queryKey: ['summary'],
+    queryFn: () => get<Summary>('/api/dashboard/summary'),
+  })
+  const valueOf = (a: Account) => {
+    const value =
+      summary.data?.accounts.find((x) => x.id === a.id)?.value ?? Number(a.value_today)
+    return a.kind === 'liability' ? -value : value
   }
 
   return (
-    <section className="space-y-3">
-      <h2 className="font-semibold">Everything you own and owe</h2>
-      <p className="text-sm text-slate-500">
-        Add what your banks don’t know about: cash, debts, and belongings such as a car. All of it
-        counts towards your net worth.
-      </p>
-      <AddEntryForm onAdded={onChange} />
-
-      <div className="overflow-hidden rounded-xl bg-white shadow-sm">
-        <table className="w-full text-sm">
-          <tbody className="divide-y divide-slate-100">
-            {accounts.map((a) => (
-              <tr key={a.id}>
-                <td className="px-4 py-3 font-medium">
-                  {a.name}
-                  <button
-                    className="ml-2 rounded px-1.5 py-0.5 text-xs text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                    title="Rename"
-                    onClick={() => onRename(a)}
-                  >
-                    ✏️
-                  </button>
-                  {a.start_date && (
-                    <div className="text-xs font-normal text-slate-500">{scheduleNote(a)}</div>
-                  )}
-                </td>
-                <td className="px-4 py-3 text-slate-500">
-                  {KIND_LABELS[a.kind]}
-                  {a.connection_id !== null && (
-                    <span className="ml-2 rounded bg-indigo-50 px-1.5 text-xs text-indigo-600">
-                      connected
-                    </span>
-                  )}
-                </td>
-                <td
-                  className={`px-4 py-3 text-right font-medium ${
-                    a.kind === 'liability' ? 'text-red-600' : ''
-                  }`}
-                >
-                  {eur(a.kind === 'liability' ? -Number(a.value_today) : Number(a.value_today))}
-                </td>
-                <td className="whitespace-nowrap px-4 py-3 text-right">
-                  {a.connection_id === null && (
-                    <>
-                      <button
-                        className="mr-2 rounded px-2 py-1 text-xs text-indigo-600 hover:bg-indigo-50"
-                        onClick={() => onSetBalance(a)}
-                      >
-                        update amount
-                      </button>
-                      <button
-                        className="rounded px-2 py-1 text-xs text-red-600 hover:bg-red-50"
-                        onClick={() => {
-                          if (confirm(`Delete ${a.name} and its transactions?`)) remove.mutate(a.id)
-                        }}
-                      >
-                        delete
-                      </button>
-                    </>
-                  )}
-                </td>
-              </tr>
-            ))}
-            {accounts.length === 0 && (
-              <tr>
-                <td className="px-4 py-8 text-center text-slate-400">Nothing added yet.</td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+    <section>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <h2>Everything you own and owe</h2>
+        <button className="btn btn-primary" onClick={() => setAdding(true)}>
+          <Plus size={18} aria-hidden="true" />
+          Add
+        </button>
       </div>
-      {(remove.isError || rename.isError || updateBalance.isError) && (
-        <p className="text-sm text-red-600">
-          {((remove.error || rename.error || updateBalance.error) as Error).message}
+
+      <div className="space-y-8">
+        {GROUPS.map(({ label, kinds }) => {
+          const group = accounts?.filter((a) => kinds.includes(a.kind)) ?? []
+          if (group.length === 0) return null
+          return (
+            <div key={label}>
+              <h3 className="border-b border-line pb-2 text-sm font-medium text-muted">{label}</h3>
+              {group.map((a) => (
+                <button key={a.id} className="row min-h-16" onClick={() => setOpenId(a.id)}>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium">{a.name}</span>
+                    <span className="block text-sm text-muted">
+                      {scheduleNote(a) ??
+                        `${KIND_LABELS[a.kind]}${a.connection_id !== null ? ', updates by itself' : ''}`}
+                    </span>
+                  </span>
+                  <span
+                    className={`shrink-0 font-semibold ${a.kind === 'liability' ? 'text-loss' : ''}`}
+                  >
+                    {eur(valueOf(a))}
+                  </span>
+                  <ChevronRight size={18} aria-hidden="true" className="shrink-0 text-muted" />
+                </button>
+              ))}
+            </div>
+          )
+        })}
+      </div>
+      {accounts?.length === 0 && (
+        <p className="border-y border-line py-6 text-muted">
+          Add what your banks don’t know about: cash, debts, and belongings such as a car.
         </p>
       )}
+
+      {adding && (
+        <Dialog title="Add something you own or owe" onClose={() => setAdding(false)}>
+          <AddEntryForm
+            onAdded={() => {
+              setAdding(false)
+              onChange()
+            }}
+          />
+        </Dialog>
+      )}
+      {open && (
+        <EditDialog
+          key={open.id}
+          account={open}
+          onClose={() => setOpenId(null)}
+          onChange={() => {
+            setOpenId(null)
+            onChange()
+          }}
+        />
+      )}
     </section>
+  )
+}
+
+function EditDialog({
+  account,
+  onClose,
+  onChange,
+}: {
+  account: Account
+  onClose: () => void
+  onChange: () => void
+}) {
+  const manual = account.connection_id === null
+  // An investment's own balance is the money not invested; its holdings are valued separately.
+  const editable = account.kind === 'investment' ? account.current_balance : account.value_today
+  const shown = Number(editable).toLocaleString('it-IT', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })
+  const [name, setName] = useState(account.name)
+  const [amount, setAmount] = useState(shown)
+  const parsed = parseAmount(amount)
+
+  // Send only what changed: a new amount restarts the schedule of a car or loan.
+  const changes: { name?: string; current_balance?: string } = {}
+  if (name.trim() !== account.name) changes.name = name.trim()
+  if (manual && amount !== shown && parsed !== null) changes.current_balance = parsed
+  const valid =
+    name.trim() !== '' && (!manual || parsed !== null) && Object.keys(changes).length > 0
+
+  const save = useMutation({
+    mutationFn: () => patch(`/api/accounts/${account.id}`, changes),
+    onSuccess: onChange,
+  })
+  const remove = useMutation({
+    mutationFn: () => del(`/api/accounts/${account.id}`),
+    onSuccess: onChange,
+  })
+
+  return (
+    <Dialog title={account.name} onClose={onClose}>
+      <form
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (valid && !save.isPending) save.mutate()
+        }}
+      >
+        <Field label="Name" htmlFor="edit-name">
+          <input
+            id="edit-name"
+            className="field"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </Field>
+        {manual && (
+          <Field
+            label={
+              account.kind === 'liability'
+                ? 'Owed today (€)'
+                : account.kind === 'investment'
+                  ? 'Balance without holdings (€)'
+                  : 'Value today (€)'
+            }
+            htmlFor="edit-amount"
+          >
+            <input
+              id="edit-amount"
+              inputMode="decimal"
+              className="field"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+            />
+          </Field>
+        )}
+        {account.start_date && (
+          <p className="text-sm text-muted">
+            {scheduleNote(account)}. A new amount restarts this from today.
+          </p>
+        )}
+        {!manual && (
+          <p className="text-sm text-muted">
+            The balance comes from your bank. To remove this account, remove its bank connection.
+          </p>
+        )}
+        <ErrorText error={save.error ?? remove.error} />
+        <button className="btn btn-primary w-full" disabled={!valid || save.isPending}>
+          {save.isPending ? 'Saving…' : 'Save'}
+        </button>
+        {manual && (
+          <DeleteButton
+            label="Delete"
+            warning={`This deletes ${account.name} and its transactions.`}
+            pending={remove.isPending}
+            onDelete={() => remove.mutate()}
+          />
+        )}
+      </form>
+    </Dialog>
   )
 }

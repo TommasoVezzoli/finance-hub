@@ -61,6 +61,10 @@ def summary(db: Session) -> dict:
                 "kind": acc.kind.value,
                 "currency": acc.currency,
                 "value": float(value),
+                # Part of `value` that counts as cash rather than investments.
+                "broker_cash": float(acc.current_balance or 0)
+                if acc.kind == AccountKind.investment
+                else 0.0,
                 "last_synced_at": acc.last_synced_at.isoformat() if acc.last_synced_at else None,
             }
         )

@@ -1,9 +1,9 @@
 import { useEffect } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts'
-import { eur, get, post, type PositionRow } from '../api'
+import { ChevronDown, RefreshCw } from 'lucide-react'
+import { eur, eurSigned, get, post, type PositionRow } from '../api'
+import { BarList, ErrorText, Money, PageHeader } from '../ui'
 
-const PIE_COLORS = ['#6366f1', '#f59e0b', '#10b981', '#ef4444', '#8b5cf6', '#06b6d4', '#f97316']
 const REFRESH_MS = 60_000
 
 export default function Investments() {
@@ -19,6 +19,7 @@ export default function Investments() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['positions'] })
       queryClient.invalidateQueries({ queryKey: ['summary'] })
+      queryClient.invalidateQueries({ queryKey: ['networth-history'] })
     },
   })
 
@@ -31,11 +32,10 @@ export default function Investments() {
 
   const rows = positions.data ?? []
   const totalValue = rows.reduce((acc, p) => acc + (p.value ?? 0), 0)
-  const totalCost = rows.reduce((acc, p) => acc + (p.cost ?? 0), 0)
-  const totalPnl = totalValue - totalCost
-  const allocation = rows
-    .filter((p) => p.value != null)
-    .map((p) => ({ name: p.name, value: p.value! }))
+  // Positions without a known purchase price cannot have a gain, so leave them out of it.
+  const withGain = rows.filter((p) => p.pnl != null && p.cost != null)
+  const cost = withGain.reduce((acc, p) => acc + p.cost!, 0)
+  const gain = withGain.reduce((acc, p) => acc + p.pnl!, 0)
 
   const lastUpdate = rows
     .map((p) => p.last_price_at)
@@ -44,142 +44,122 @@ export default function Investments() {
     .at(-1)
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold">Investments</h1>
-        <div className="flex items-center gap-3 text-sm">
-          {lastUpdate && (
-            <span className="text-slate-400">
-              prices as of {new Date(lastUpdate + 'Z').toLocaleTimeString()}
+    <div>
+      <PageHeader title="Investments">
+        <button
+          className="btn btn-plain"
+          disabled={refresh.isPending}
+          onClick={() => refresh.mutate()}
+        >
+          <RefreshCw
+            size={17}
+            aria-hidden="true"
+            className={refresh.isPending ? 'motion-safe:animate-spin' : ''}
+          />
+          Update prices
+        </button>
+      </PageHeader>
+
+      <Money
+        value={positions.data && totalValue}
+        className="block text-5xl leading-tight font-semibold tracking-tight"
+      />
+      {cost > 0 && (
+        <p className="mt-1">
+          <span className={gain >= 0 ? 'text-gain' : 'text-loss'}>
+            {eurSigned(gain)} ({percent((gain / cost) * 100)})
+          </span>
+          <span className="text-muted"> on {eur(cost)} invested</span>
+        </p>
+      )}
+      {lastUpdate && (
+        <p className="mt-1 text-sm text-muted">
+          Prices from{' '}
+          {new Date(lastUpdate + 'Z').toLocaleString('en-GB', {
+            day: 'numeric',
+            month: 'short',
+            hour: '2-digit',
+            minute: '2-digit',
+          })}
+        </p>
+      )}
+      <ErrorText error={positions.error ?? refresh.error} />
+
+      {rows.length > 0 ? (
+        <div className="mt-10 grid grid-cols-1 gap-12 lg:grid-cols-2 lg:gap-16">
+          <section>
+            <h2 className="mb-2">Holdings</h2>
+            {rows.map((p) => (
+              <Holding key={p.id} position={p} />
+            ))}
+          </section>
+          {totalValue > 0 && (
+            <section>
+              <h2 className="mb-5">Share of your portfolio</h2>
+              <BarList
+                rows={rows
+                  .filter((p) => p.value != null)
+                  .sort((a, b) => b.value! - a.value!)
+                  .map((p) => ({
+                    key: String(p.id),
+                    label: p.name,
+                    value: p.value!,
+                    note: `${((p.value! / totalValue) * 100).toLocaleString('it-IT', { maximumFractionDigits: 1 })}%`,
+                  }))}
+              />
+            </section>
+          )}
+        </div>
+      ) : (
+        positions.data && (
+          <p className="mt-10 border-y border-line py-10 text-muted">
+            No holdings yet. Pair Trade Republic under Accounts to see them here.
+          </p>
+        )
+      )}
+    </div>
+  )
+}
+
+const percent = (value: number) =>
+  `${value > 0 ? '+' : ''}${value.toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).replace('-', '−')}%`
+
+function Holding({ position: p }: { position: PositionRow }) {
+  const details = [
+    ['Quantity', p.quantity.toLocaleString('it-IT', { maximumFractionDigits: 6 })],
+    ['Average price paid', eur(p.avg_cost)],
+    ['Price now', p.last_price != null ? eur(p.last_price) : 'Not available, valued at what you paid'],
+    ['Account', p.account],
+    ['ISIN', p.isin],
+    ['Ticker', p.ticker ?? 'Not found'],
+  ]
+  return (
+    <details className="group border-b border-line">
+      <summary className="flex min-h-16 list-none items-center gap-3 py-2 [&::-webkit-details-marker]:hidden">
+        <span className="min-w-0 flex-1 truncate font-medium">{p.name}</span>
+        <span className="shrink-0 text-right">
+          <span className="block font-semibold">{eur(p.value)}</span>
+          {p.pnl != null && (
+            <span className={`block text-sm ${p.pnl >= 0 ? 'text-gain' : 'text-loss'}`}>
+              {eurSigned(p.pnl)}
+              {p.pnl_pct != null && ` (${percent(p.pnl_pct)})`}
             </span>
           )}
-          <button
-            className="rounded-lg bg-indigo-600 px-3 py-2 font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
-            disabled={refresh.isPending}
-            onClick={() => refresh.mutate()}
-          >
-            {refresh.isPending ? 'Refreshing…' : '↻ Refresh prices'}
-          </button>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-        <div className="rounded-xl bg-white p-5 shadow-sm">
-          <div className="text-sm text-slate-500">Portfolio value</div>
-          <div className="mt-1 text-2xl font-semibold">{eur(totalValue)}</div>
-        </div>
-        <div className="rounded-xl bg-white p-5 shadow-sm">
-          <div className="text-sm text-slate-500">Invested</div>
-          <div className="mt-1 text-2xl font-semibold">{eur(totalCost)}</div>
-        </div>
-        <div className="rounded-xl bg-white p-5 shadow-sm">
-          <div className="text-sm text-slate-500">Unrealized P/L</div>
-          <div
-            className={`mt-1 text-2xl font-semibold ${totalPnl >= 0 ? 'text-emerald-600' : 'text-red-600'}`}
-          >
-            {eur(totalPnl)}{' '}
-            {totalCost > 0 && (
-              <span className="text-base">({((totalPnl / totalCost) * 100).toFixed(2)}%)</span>
-            )}
+        </span>
+        <ChevronDown
+          size={18}
+          aria-hidden="true"
+          className="shrink-0 text-muted group-open:rotate-180"
+        />
+      </summary>
+      <dl className="pb-4 text-sm">
+        {details.map(([label, value]) => (
+          <div key={label} className="flex justify-between gap-4 py-1.5">
+            <dt className="text-muted">{label}</dt>
+            <dd className="text-right">{value}</dd>
           </div>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
-        <div className="overflow-hidden rounded-xl bg-white shadow-sm xl:col-span-2">
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
-              <tr>
-                <th className="px-4 py-3">Instrument</th>
-                <th className="px-4 py-3 text-right">Qty</th>
-                <th className="px-4 py-3 text-right">Avg cost</th>
-                <th className="px-4 py-3 text-right">Price</th>
-                <th className="px-4 py-3 text-right">Value</th>
-                <th className="px-4 py-3 text-right">P/L</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {rows.map((p) => (
-                <tr key={p.id}>
-                  <td className="px-4 py-3">
-                    <div className="font-medium">{p.name}</div>
-                    <div className="text-xs text-slate-400">
-                      {p.isin}
-                      {p.ticker ? ` · ${p.ticker}` : ' · no ticker mapped'}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-right">{p.quantity}</td>
-                  <td className="px-4 py-3 text-right">{eur(p.avg_cost)}</td>
-                  <td className="px-4 py-3 text-right">
-                    {p.last_price != null ? (
-                      eur(p.last_price)
-                    ) : p.value != null ? (
-                      <span className="text-xs text-slate-400" title="No market price — valued at average cost">
-                        at cost
-                      </span>
-                    ) : (
-                      '—'
-                    )}
-                  </td>
-                  <td className="px-4 py-3 text-right font-medium">{eur(p.value)}</td>
-                  <td
-                    className={`px-4 py-3 text-right font-medium ${
-                      p.pnl == null ? '' : p.pnl >= 0 ? 'text-emerald-600' : 'text-red-600'
-                    }`}
-                  >
-                    {eur(p.pnl)}
-                    {p.pnl_pct != null && (
-                      <div className="text-xs font-normal">{p.pnl_pct.toFixed(2)}%</div>
-                    )}
-                  </td>
-                </tr>
-              ))}
-              {rows.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="px-4 py-12 text-center text-slate-400">
-                    No positions yet. Connect Trade Republic from the Accounts page (or import a
-                    portfolio CSV).
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        <div className="rounded-xl bg-white p-5 shadow-sm">
-          <h2 className="mb-3 font-semibold">Allocation</h2>
-          {allocation.length > 0 ? (
-            <>
-              <ResponsiveContainer width="100%" height={220}>
-                <PieChart>
-                  <Pie data={allocation} dataKey="value" nameKey="name" innerRadius={50} outerRadius={85}>
-                    {allocation.map((_, i) => (
-                      <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} />
-                    ))}
-                  </Pie>
-                  <Tooltip formatter={(v) => eur(Number(v))} />
-                </PieChart>
-              </ResponsiveContainer>
-              <ul className="mt-2 space-y-1 text-sm">
-                {allocation.map((a, i) => (
-                  <li key={a.name} className="flex justify-between">
-                    <span className="truncate pr-2">
-                      <span
-                        className="mr-2 inline-block h-2.5 w-2.5 rounded-full"
-                        style={{ background: PIE_COLORS[i % PIE_COLORS.length] }}
-                      />
-                      {a.name}
-                    </span>
-                    <span>{totalValue > 0 ? ((a.value / totalValue) * 100).toFixed(1) : 0}%</span>
-                  </li>
-                ))}
-              </ul>
-            </>
-          ) : (
-            <p className="py-16 text-center text-sm text-slate-400">No priced positions yet.</p>
-          )}
-        </div>
-      </div>
-    </div>
+        ))}
+      </dl>
+    </details>
   )
 }
